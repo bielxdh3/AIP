@@ -1,4 +1,5 @@
 mod chat;
+mod authorization;
 mod cognitive;
 mod companion;
 mod companion_transport;
