@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PhaseOneState } from "@aip/contracts";
 import { ConversationSurface } from "./App";
 
@@ -82,6 +82,10 @@ describe("ConversationSurface", () => {
   let root: Root;
   let container: HTMLDivElement;
   const onActiveConversationChange = vi.fn();
+
+  beforeEach(() => {
+    invoke.mockResolvedValue(undefined);
+  });
 
   afterEach(() => {
     act(() => root?.unmount());

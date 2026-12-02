@@ -855,20 +855,11 @@ impl VoiceRuntime {
         cancelled: &AtomicBool,
     ) -> Result<VoiceRuntimeWakeWordResult, DatabaseError> {
         let result: Result<VoiceRuntimeWakeWordResult, DatabaseError> = (|| {
-            let settings = database.voice_settings(&request.agent_id)?;
-            if settings.suspended {
+            if let Some(code) = voice_runtime_block_code(request, database)? {
                 return Ok(runtime_wake_degraded(
                     &request.operation_id,
                     provider_ref.clone(),
-                    "voice_blocked_suspended",
-                    duration_ms,
-                ));
-            }
-            if settings.silent {
-                return Ok(runtime_wake_degraded(
-                    &request.operation_id,
-                    provider_ref.clone(),
-                    "voice_blocked_silent",
+                    code,
                     duration_ms,
                 ));
             }
@@ -2622,6 +2613,23 @@ mod tests {
         assert!(transcription.text.is_none());
         assert!(transcription.text_chat_fallback);
         assert!(!transcription.raw_audio_persisted);
+
+        let wake_word = runtime
+            .detect_wake_word(
+                &database,
+                VoiceCaptureRequest {
+                    agent_id: ASTRA_ID.into(),
+                    operation_id: "disabled-wake-word".into(),
+                    idempotency_key: "disabled-wake-word".into(),
+                    duration_ms: 1_000,
+                    temporary_chat: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(wake_word.status, "degraded");
+        assert_eq!(wake_word.code.as_deref(), Some("voice_disabled"));
+        assert!(!wake_word.detected);
+        assert!(!wake_word.listener_active);
 
         let synthesis = runtime
             .synthesize(

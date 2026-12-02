@@ -4192,6 +4192,12 @@ mod tests {
             )
             .unwrap();
         connection
+            .execute(
+                "ALTER TABLE agent_voice_settings DROP COLUMN voice_enabled",
+                [],
+            )
+            .unwrap();
+        connection
             .execute("DELETE FROM schema_migrations WHERE version >= 21", [])
             .unwrap();
         connection

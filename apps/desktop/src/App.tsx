@@ -1687,14 +1687,14 @@ export function ConversationSurface({
         setVoiceStatus(null);
         setVoiceError(
           voiceErrorCopy[result.code ?? ""] ||
-            "A transcrição local falhou. O rascunho e o histórico foram preservados.",
+            "A operação de voz falhou. O rascunho e o histórico foram preservados.",
         );
       }
     } catch (cause) {
       setVoiceStatus(null);
       setVoiceError(
         voiceErrorCopy[String(cause)] ||
-          "A transcrição local falhou. O rascunho e o histórico foram preservados.",
+          "A operação de voz falhou. O rascunho e o histórico foram preservados.",
       );
     } finally {
       setVoiceBusy(false);
