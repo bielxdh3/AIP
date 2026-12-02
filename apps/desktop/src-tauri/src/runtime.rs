@@ -44,11 +44,33 @@ const MAX_DIAGNOSTIC_LINE_BYTES: usize = 4096;
 const MAX_DIAGNOSTIC_CODES: usize = 16;
 const DEVELOPMENT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 const PACKAGED_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+const LITELLM_PROVIDER_ENVIRONMENT_KEYS: &[(&str, &str)] = &[
+    ("openai", "OPENAI_API_KEY"),
+    ("anthropic", "ANTHROPIC_API_KEY"),
+    ("gemini", "GEMINI_API_KEY"),
+    ("google", "GOOGLE_API_KEY"),
+    ("cohere", "COHERE_API_KEY"),
+    ("mistral", "MISTRAL_API_KEY"),
+    ("groq", "GROQ_API_KEY"),
+    ("deepseek", "DEEPSEEK_API_KEY"),
+    ("together_ai", "TOGETHERAI_API_KEY"),
+    ("together", "TOGETHERAI_API_KEY"),
+    ("xai", "XAI_API_KEY"),
+    ("openrouter", "OPENROUTER_API_KEY"),
+    ("bedrock", "AWS_ACCESS_KEY_ID"),
+    ("bedrock", "AWS_SECRET_ACCESS_KEY"),
+    ("bedrock", "AWS_SESSION_TOKEN"),
+    ("bedrock", "AWS_DEFAULT_REGION"),
+    ("bedrock", "AWS_REGION"),
+];
 
 const PYTHON_DIAGNOSTIC_CODES: &[&str] = &[
     "ollama_cancel_close_failed",
     "ollama_stream_cancelled",
     "ollama_stream_failed",
+    "litellm_cancel_close_failed",
+    "litellm_stream_cancelled",
+    "litellm_stream_failed",
     "generation_validation_failed",
     "runtime_diagnostic_rejected",
     "runtime_request_exception",
@@ -295,7 +317,7 @@ fn run_runtime_process(
     };
     #[cfg(not(debug_assertions))]
     let mut command = Command::new(&source_root);
-    let inherited_environment = [
+    let mut inherited_environment = [
         "PATH",
         "PATHEXT",
         "SYSTEMROOT",
@@ -315,6 +337,11 @@ fn run_runtime_process(
     .into_iter()
     .filter_map(|key| std::env::var_os(key).map(|value| (key, value)))
     .collect::<Vec<_>>();
+    let litellm_opt_in =
+        std::env::var("AIP_LITELLM_ENABLED").is_ok_and(|value| value.trim() == "1");
+    inherited_environment.extend(litellm_environment_vars(litellm_opt_in, |key| {
+        std::env::var_os(key)
+    }));
     command
         .env_clear()
         .envs(inherited_environment)
@@ -566,6 +593,37 @@ fn run_runtime_process(
             return;
         }
     }
+}
+
+fn litellm_environment_vars(
+    enabled: bool,
+    mut get_var: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    if !enabled {
+        return Vec::new();
+    }
+    let mut variables = vec![("AIP_LITELLM_ENABLED", std::ffi::OsString::from("1"))];
+    let Some(models) = get_var("AIP_LITELLM_MODELS") else {
+        return variables;
+    };
+    let model_text = models.to_string_lossy();
+    let providers = model_text
+        .split(';')
+        .filter_map(|model| {
+            model
+                .trim()
+                .split_once('/')
+                .map(|(provider, _)| provider.trim().to_owned())
+        })
+        .collect::<std::collections::HashSet<_>>();
+    variables.push(("AIP_LITELLM_MODELS", models));
+    variables.extend(
+        LITELLM_PROVIDER_ENVIRONMENT_KEYS
+            .iter()
+            .filter(|(provider, _)| providers.contains(*provider))
+            .filter_map(|(_, key)| get_var(key).map(|value| (*key, value))),
+    );
+    variables
 }
 
 #[cfg(all(target_os = "windows", not(test)))]
@@ -955,6 +1013,7 @@ pub(crate) static RUNTIME_TEST_LOCK: Mutex<()> = Mutex::new(());
 mod tests {
     use std::{
         collections::{BTreeMap, VecDeque},
+        ffi::OsString,
         fs,
         path::{Path, PathBuf},
         sync::{mpsc, Arc, Mutex},
@@ -969,7 +1028,7 @@ mod tests {
     };
     use uuid::Uuid;
 
-    use super::{RuntimeController, RuntimeNotice};
+    use super::{litellm_environment_vars, RuntimeController, RuntimeNotice};
 
     const FIXTURE_RUNTIME: &str = r#"
 import json
@@ -1088,6 +1147,26 @@ for raw in sys.stdin:
     fn cleanup(controller: RuntimeController, root: &Path) {
         controller.shutdown();
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn litellm_credentials_are_forwarded_only_after_explicit_opt_in() {
+        let parent_environment = BTreeMap::from([
+            ("AIP_LITELLM_MODELS", OsString::from("openai/example-model")),
+            ("OPENAI_API_KEY", OsString::from("fixture-key")),
+            ("ANTHROPIC_API_KEY", OsString::from("fixture-anthropic-key")),
+            ("PRIVATE_TOKEN", OsString::from("fixture-private-token")),
+        ]);
+        let disabled = litellm_environment_vars(false, |key| parent_environment.get(key).cloned());
+        assert!(disabled.is_empty());
+
+        let enabled = litellm_environment_vars(true, |key| parent_environment.get(key).cloned());
+        assert!(enabled
+            .iter()
+            .any(|(key, value)| *key == "AIP_LITELLM_ENABLED" && value == "1"));
+        assert!(enabled.iter().any(|(key, _)| *key == "OPENAI_API_KEY"));
+        assert!(!enabled.iter().any(|(key, _)| *key == "ANTHROPIC_API_KEY"));
+        assert!(!enabled.iter().any(|(key, _)| *key == "PRIVATE_TOKEN"));
     }
 
     #[test]

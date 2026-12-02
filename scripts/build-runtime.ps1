@@ -1,10 +1,33 @@
-param([string]$Python = "python")
+param([string]$Python = "python", [switch]$IncludeLiteLLM)
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $output = Join-Path $root "apps\desktop\src-tauri\binaries"
 Remove-Item -Force (Join-Path $output "aip-runtime-x86_64-pc-windows-msvc.exe") -ErrorAction SilentlyContinue
-& $Python -m PyInstaller --onefile --noconfirm --clean --name "aip-runtime" --paths (Join-Path $root "services\runtime\src") --distpath $output --workpath (Join-Path $root ".runtime-build") --specpath (Join-Path $root ".runtime-build") (Join-Path $root "services\runtime\aip_runtime_entry.py")
+$pyInstallerArgs = @(
+    "--onefile",
+    "--noconfirm",
+    "--clean",
+    "--name",
+    "aip-runtime",
+    "--paths",
+    (Join-Path $root "services\runtime\src"),
+    "--distpath",
+    $output,
+    "--workpath",
+    (Join-Path $root ".runtime-build"),
+    "--specpath",
+    (Join-Path $root ".runtime-build")
+)
+if ($IncludeLiteLLM) {
+    & $Python -c "import litellm"
+    if ($LASTEXITCODE -ne 0) {
+        throw "LiteLLM is not installed in the selected Python environment; install services/runtime[litellm] first."
+    }
+    $pyInstallerArgs += @("--collect-all", "litellm")
+}
+$pyInstallerArgs += (Join-Path $root "services\runtime\aip_runtime_entry.py")
+& $Python -m PyInstaller @pyInstallerArgs
 $runtime = Join-Path $output "aip-runtime.exe"
 $process = [Diagnostics.Process]::new()
 $process.StartInfo = [Diagnostics.ProcessStartInfo]::new($runtime, "--stdio")

@@ -2484,7 +2484,10 @@ fn previous_visible_message_tx(
 }
 
 fn valid_model_ref(value: &str) -> bool {
-    let Some(model_id) = value.strip_prefix("ollama:") else {
+    let model_id = value
+        .strip_prefix("ollama:")
+        .or_else(|| value.strip_prefix("litellm:"));
+    let Some(model_id) = model_id else {
         return false;
     };
     !model_id.is_empty()

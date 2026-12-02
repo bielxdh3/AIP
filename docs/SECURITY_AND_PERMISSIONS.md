@@ -441,6 +441,24 @@ These require tests and explicit limitations in the final implementation report.
 
 Phase 1 adds no filesystem tools, production network listener, custom endpoint, automatic model
 download, remote access, Android, voice, extension, memory, or BielOS integration.
+
+## 22. Optional LiteLLM model routing
+
+The LiteLLM SDK route is separate from inbound remote access and is disabled unless the Owner
+sets `AIP_LITELLM_ENABLED=1`. Rust passes only the configured model list and the fixed
+credential variables corresponding to configured provider prefixes while enabled;
+credential values and provider exception text are excluded from diagnostics. Discovery reads
+the configured model list locally and makes no provider request. Remote models are excluded
+from implicit Auto routing, shown as remote in the UI, and run only after explicit model
+selection. That selection sends the current context to the selected provider and may incur
+charges; a failed remote route returns a stable error without silently changing providers.
+
+The optional Python extra pins `litellm-core==1.108.20`; PyPI declares that distribution MIT
+licensed, and its Windows x64 wheel is 31.5 MB. AIP does not copy upstream source. The
+upstream enterprise directory has a separate license and is not used here. The regular
+runtime and default build do not install or bundle the optional SDK. Evidence: [PyPI release
+metadata](https://pypi.org/project/litellm-core/1.108.20/) and [upstream LICENSE at the same
+tag](https://github.com/BerriAI/litellm/blob/v1.108.20/LICENSE).
 # Phase 3 foundation
 
 Conversation and memory ownership is enforced by agent ID in persistent database operations. A conversation belonging to one agent cannot be selected by another.

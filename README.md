@@ -61,7 +61,7 @@ AIP is a Windows desktop platform for running expressive local agents without tu
                                                               SQLite authority
 ```
 
-Rust/Tauri owns agent state, permissions, SQLite persistence, and managed process lifecycles. The UI sends bounded Tauri commands; the replaceable Python inference runtime communicates via managed **NDJSON stdin/stdout** and uses the local Ollama service over loopback. It does not own primary data or expose a public listener.
+Rust/Tauri owns agent state, permissions, SQLite persistence, and managed process lifecycles. The UI sends bounded Tauri commands; the replaceable Python inference runtime communicates via managed **NDJSON stdin/stdout** and uses local Ollama over loopback by default. An optional LiteLLM SDK route is available only with explicit process-environment opt-in and an Owner-selected remote model; those requests send conversation context to the configured provider and may incur charges. The runtime does not own primary data or expose a public listener.
 
 The Android debug-companion and opt-in gateway are **separate post-v0.1 checkpoints**, with Rust/SQLite authorization. The Android client has no released physical-device/private-LAN acceptance; the gateway has loopback validation only. Neither creates a public relay or BielOS integration. See [Android scope](docs/PHASE_12_ANDROID_SPEC.md) and [gateway scope](docs/PHASE_13_GATEWAY_SPEC.md).
 
@@ -221,7 +221,8 @@ Useful focused commands:
 AIP is local-first, but “local” does not automatically mean “safe.” The project treats the following boundaries as explicit responsibilities:
 
 - the Rust core owns the primary database and managed runtime lifecycle;
-- Ollama discovery is loopback-only in the current design;
+- Ollama discovery is loopback-only; the optional LiteLLM route is disabled by default and
+  sends context remotely only after explicit environment opt-in and model selection;
 - the Python runtime opens no network listener;
 - real conversations, memories, databases, model files, and secrets must stay outside Git;
 - external tools and future extensions must use explicit permission boundaries;

@@ -626,6 +626,7 @@ impl OrchestrationManager {
                     .model_ref
                     .as_ref()
                     .is_some_and(|requested| requested != model_ref)
+                    || (request.model_ref.is_none() && model_ref.starts_with("litellm:"))
                     || !model.capabilities.contains(&request.capability)
                     || !policy.accepts(model_ref)
                 {
@@ -1237,6 +1238,45 @@ mod tests {
                 .model_ref,
             "ollama:fallback"
         );
+    }
+
+    #[test]
+    fn remote_models_are_not_selected_implicitly_but_allow_explicit_selection() {
+        let mut provider = provider("provider", "node");
+        provider.model_refs = vec!["ollama:test".into(), "litellm:openai/example-model".into()];
+        let mut manager = manager(vec![node(
+            "node",
+            100,
+            healthy(),
+            QueueLoad {
+                depth: 0,
+                active: 0,
+                capacity: 4,
+            },
+        )]);
+        manager.register_provider(provider).unwrap();
+        manager.register_model(model()).unwrap();
+        manager
+            .register_model(ModelSpec {
+                model_ref: "litellm:openai/example-model".into(),
+                vram_mb: 0,
+                ram_mb: 1,
+                ..model()
+            })
+            .unwrap();
+
+        let automatic = manager.rank_candidates(&request("automatic")).unwrap();
+        assert_eq!(
+            automatic
+                .iter()
+                .map(|candidate| candidate.model_ref.as_str())
+                .collect::<Vec<_>>(),
+            vec!["ollama:test"]
+        );
+        let mut explicit_request = request("explicit-remote");
+        explicit_request.model_ref = Some("litellm:openai/example-model".into());
+        let explicit = manager.rank_candidates(&explicit_request).unwrap();
+        assert_eq!(explicit[0].model_ref, "litellm:openai/example-model");
     }
 
     #[test]
