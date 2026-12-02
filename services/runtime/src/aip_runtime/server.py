@@ -11,11 +11,11 @@ from .diagnostics import emit_diagnostic, emit_trace
 from .litellm import (
     LiteLLMClient,
     configured_litellm_models,
-    litellm_enabled as is_litellm_enabled,
     litellm_model_details,
     litellm_sdk_available,
     valid_litellm_model_id,
 )
+from .litellm import litellm_enabled as is_litellm_enabled
 from .ollama import CancelledError, ConnectionLike, OllamaClient, ProviderError
 from .protocol import (
     MAX_CONTEXT_BYTES,
