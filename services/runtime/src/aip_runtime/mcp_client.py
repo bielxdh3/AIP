@@ -150,9 +150,11 @@ async def _client_operation(
     action = params.get("action")
     name = _text(params.get("name"), MAX_MCP_TEXT_LENGTH)
     if action == "tool":
-        result = await client.call_tool(name, _arguments(params.get("arguments", {})))
+        result_payload = _json_model(
+            await client.call_tool(name, _arguments(params.get("arguments", {})))
+        )
     elif action == "resource":
-        result = await client.read_resource(name)
+        result_payload = _json_model(await client.read_resource(name))
     elif action == "prompt":
         arguments = params.get("arguments", {})
         if (
@@ -167,10 +169,10 @@ async def _client_operation(
             )
         ):
             raise ProtocolError("mcp_request_invalid")
-        result = await client.get_prompt(name, arguments)
+        result_payload = _json_model(await client.get_prompt(name, arguments))
     else:
         raise ProtocolError("mcp_request_invalid")
-    return _bounded_result({"result": _json_model(result)})
+    return _bounded_result({"result": result_payload})
 
 
 def handle_mcp_request(

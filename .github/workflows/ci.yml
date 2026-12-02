@@ -66,8 +66,8 @@ jobs:
 
       - name: Install Python checks
         run: |
+          python -m pip install --disable-pip-version-check --require-hashes -r .\services\runtime\requirements-mcp.lock
           python -m pip install --disable-pip-version-check pyinstaller -e ".\services\runtime[dev]"
-          python -m pip install --disable-pip-version-check -r .\services\runtime\requirements-mcp.lock
 
       - name: Validate public repository
         run: pnpm secrets:scan
@@ -122,8 +122,8 @@ jobs:
         run: |
           $env:GITHUB_SHA = '${{ github.event.pull_request.head.sha || github.sha }}'
           pnpm install --frozen-lockfile
+          python -m pip install --disable-pip-version-check --require-hashes -r .\services\runtime\requirements-mcp.lock
           python -m pip install --disable-pip-version-check pyinstaller -e ".\services\runtime[dev]"
-          python -m pip install --disable-pip-version-check -r .\services\runtime\requirements-mcp.lock
           .\scripts\build-runtime.ps1
           pnpm --filter @aip/desktop tauri build
           $msiSource = Get-ChildItem apps\desktop\src-tauri\target\release\bundle\msi -Filter *.msi -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
