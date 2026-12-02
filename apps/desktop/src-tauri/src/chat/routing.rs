@@ -96,12 +96,8 @@ mod tests {
     fn task_preference_precedes_agent_default() {
         let available = ["ollama:task", "ollama:agent"];
 
-        let route = resolve_local_model_route(
-            None,
-            Some("ollama:task"),
-            Some("ollama:agent"),
-            &available,
-        );
+        let route =
+            resolve_local_model_route(None, Some("ollama:task"), Some("ollama:agent"), &available);
 
         assert_eq!(route.model_ref, Some("ollama:task"));
         assert_eq!(route.provenance, Some(RouteProvenance::TaskPreference));
@@ -144,7 +140,10 @@ mod tests {
         );
 
         assert_eq!(route.model_ref, Some("ollama:agent"));
-        assert_eq!(route.provenance, Some(RouteProvenance::TaskPreferenceFallback));
+        assert_eq!(
+            route.provenance,
+            Some(RouteProvenance::TaskPreferenceFallback)
+        );
     }
 
     #[test]
