@@ -479,6 +479,7 @@ describe("voice contracts", () => {
     inputDeviceRef: null,
     outputDeviceRef: null,
     mode: "normal" as const,
+    voiceEnabled: false,
     voiceMuted: false,
     silent: false,
     suspended: false,
@@ -487,6 +488,10 @@ describe("voice contracts", () => {
 
   it("accepts metadata-only settings and degraded results", () => {
     expect(parseVoiceSettings(settings)).not.toBeNull();
+    expect(parseVoiceSettings({ ...settings, voiceEnabled: undefined })).toBeNull();
+    expect(
+      parseVoiceSettings({ ...settings, voiceEnabled: "true" }),
+    ).toBeNull();
     expect(
       parseVoiceTranscriptionResult({
         status: "degraded",

@@ -59,6 +59,25 @@ const loadedPhase = {
   sendBlockedCode: null,
 } as unknown as PhaseOneState;
 
+const voiceSettings = (voiceEnabled: boolean) => ({
+  agentId: "agent",
+  schemaVersion: 1,
+  baseVoiceId: "aip-base-v1",
+  baseVoiceProtected: true,
+  customVoiceRef: null,
+  customVoiceConsent: "not_granted",
+  recognitionModelRef: "local:stt:owner",
+  synthesisModelRef: "local:tts:owner",
+  inputDeviceRef: "local:wavein:0",
+  outputDeviceRef: "local:waveout:0",
+  mode: "normal",
+  voiceEnabled,
+  voiceMuted: false,
+  silent: false,
+  suspended: false,
+  updatedAt: 1,
+});
+
 describe("ConversationSurface", () => {
   let root: Root;
   let container: HTMLDivElement;
@@ -71,12 +90,17 @@ describe("ConversationSurface", () => {
     vi.clearAllMocks();
   });
 
-  function renderSurface(temporary = false, onToggleTemporary?: () => void) {
+  function renderSurface(
+    temporary = false,
+    onToggleTemporary?: () => void,
+    safeMode = false,
+  ) {
     act(() => {
       root.render(
         <ConversationSurface
           agentId="agent"
           temporary={temporary}
+          safeMode={safeMode}
           onToggleTemporary={onToggleTemporary}
           onActiveConversationChange={onActiveConversationChange}
         />,
@@ -476,5 +500,151 @@ describe("ConversationSurface", () => {
     renderSurface(true, vi.fn());
     expect(container.textContent).not.toContain("Manter modelo carregado");
     expect(container.querySelector(".model-advanced-controls")).toBeNull();
+  });
+
+  it("does not load voice settings for temporary chat or safe mode", async () => {
+    invoke.mockImplementation(async (command: string) =>
+      command === "get_voice_settings" ? voiceSettings(true) : undefined,
+    );
+    phase = loadedPhase;
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    renderSurface(true);
+
+    await act(async () => Promise.resolve());
+
+    expect(invoke).not.toHaveBeenCalledWith("get_voice_settings", expect.anything());
+    expect(container.querySelector('[aria-label="Falar para Astra"]')).toBeNull();
+
+    await act(async () => root.unmount());
+    vi.clearAllMocks();
+    container.remove();
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    renderSurface(false, undefined, true);
+
+    await act(async () => Promise.resolve());
+
+    expect(invoke).not.toHaveBeenCalledWith("get_voice_settings", expect.anything());
+    expect(container.querySelector('[aria-label="Falar para Astra"]')).toBeNull();
+  });
+
+  it("keeps text send available when voice is disabled", async () => {
+    invoke.mockImplementation(async (command: string) =>
+      command === "get_voice_settings" ? voiceSettings(false) : undefined,
+    );
+    phase = loadedPhase;
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    renderSurface();
+
+    await act(async () => Promise.resolve());
+
+    expect(container.querySelector('[aria-label="Falar para Astra"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Ouvir resposta"]')).toBeNull();
+    const textarea = container.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    expect(textarea.disabled).toBe(false);
+    change(textarea, "mensagem somente texto");
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>(".composer-submit")?.click(),
+    );
+
+    expect(invoke).toHaveBeenCalledWith(
+      "send_phase_one_message",
+      expect.objectContaining({ content: "mensagem somente texto" }),
+    );
+  });
+
+  it("keeps successful local transcription in the draft until Send", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_voice_settings") return voiceSettings(true);
+      if (command === "transcribe_voice_local") {
+        return {
+          operationId: "capture-1",
+          status: "completed",
+          code: null,
+          text: "Olá, Astra.",
+          confidence: 0.9,
+          durationMs: 1_000,
+          providerRef: "local:stt:owner",
+          source: "local_provider",
+          metadataOnly: false,
+          rawAudioPersisted: false,
+          textChatFallback: false,
+        };
+      }
+      return undefined;
+    });
+    phase = loadedPhase;
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    renderSurface();
+
+    await act(async () => Promise.resolve());
+
+    const captureButton = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Falar para Astra"]',
+    );
+    expect(captureButton).not.toBeNull();
+    await act(async () => captureButton?.click());
+
+    expect(container.querySelector<HTMLTextAreaElement>(".composer textarea")?.value).toBe("Olá, Astra.");
+    expect(invoke).not.toHaveBeenCalledWith(
+      "send_phase_one_message",
+      expect.anything(),
+    );
+  });
+
+  it("keeps text chat usable after local capture or playback fails", async () => {
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "get_voice_settings") return voiceSettings(true);
+      if (command === "transcribe_voice_local" || command === "synthesize_voice_local") {
+        throw "voice_model_unavailable";
+      }
+      return undefined;
+    });
+    phase = loadedPhase;
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    renderSurface();
+
+    await act(async () => Promise.resolve());
+
+    const captureAction = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Falar para Astra"]',
+    );
+    expect(captureAction).not.toBeNull();
+    const draftField = container.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    change(draftField, "rascunho existente");
+    await act(async () => {
+      captureAction?.click();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("voz");
+    expect(draftField.disabled).toBe(false);
+    expect(draftField.value).toBe("rascunho existente");
+
+    const speakAction = container.querySelector<HTMLButtonElement>(
+      '[aria-label="Ouvir resposta"]',
+    );
+    expect(speakAction).not.toBeNull();
+    await act(async () => {
+      speakAction?.click();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain("Resposta elegível");
+    change(draftField, "texto continua disponível");
+    await act(async () =>
+      container.querySelector<HTMLButtonElement>(".composer-submit")?.click(),
+    );
+    expect(invoke).toHaveBeenCalledWith(
+      "send_phase_one_message",
+      expect.objectContaining({ content: "texto continua disponível" }),
+    );
   });
 });
