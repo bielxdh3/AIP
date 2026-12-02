@@ -223,6 +223,7 @@ import {
   type PixelSelection,
 } from "./pixel-document";
 import "./App.css";
+import { MemoryInspector } from "./memory-inspector";
 
 const runtimeLabels: Record<AppSnapshot["runtime"]["state"], string> = {
   stopped: "Runtime parado",
@@ -3616,6 +3617,7 @@ export function MemoryWorkspace({ agentId }: { agentId: string }) {
         “Salvar memória” grava uma memória durável. “Propor memória” cria uma
         candidata pendente para o Owner confirmar ou rejeitar.
       </p>
+      <MemoryInspector agentId={agentId} />
     </section>
   );
 }
