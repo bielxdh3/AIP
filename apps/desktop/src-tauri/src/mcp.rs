@@ -166,7 +166,7 @@ impl Database {
         validate_text(&request.name, 64, "mcp_server_invalid")?;
         validate_server_transport(&request)?;
 
-        let mut connection = self.open()?;
+        let connection = self.open()?;
         ensure_agent(&connection, &request.agent_id)?;
         let id = Uuid::now_v7().to_string();
         let now = now_millis();
@@ -207,7 +207,7 @@ impl Database {
             "SELECT id, name, transport, enabled FROM mcp_servers
              WHERE owner_user_id = ?1 ORDER BY name, id LIMIT 32",
         )?;
-        statement
+        let records = statement
             .query_map(params![OWNER_ID], |row| {
                 Ok(McpServer {
                     id: row.get(0)?,
@@ -217,7 +217,8 @@ impl Database {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(DatabaseError::from)
+            .map_err(DatabaseError::from);
+        records
     }
 
     pub(crate) fn mcp_server_runtime_config(
@@ -334,26 +335,30 @@ impl Database {
              ORDER BY catalog.action_kind, catalog.display_name, catalog.action_id
              LIMIT ?3",
         )?;
-        statement
-            .query_map(params![agent_id, server_id, MAX_MCP_ACTIONS], |row| {
-                let schema_json = row.get::<_, String>(4)?;
-                Ok(McpCatalogItem {
-                    action_kind: row.get(0)?,
-                    action_id: row.get(1)?,
-                    display_name: row.get(2)?,
-                    description: row.get(3)?,
-                    schema: serde_json::from_str(&schema_json).map_err(|error| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            schema_json.len(),
-                            rusqlite::types::Type::Text,
-                            Box::new(error),
-                        )
-                    })?,
-                    permission_enabled: row.get(5)?,
-                })
-            })?
+        let records = statement
+            .query_map(
+                params![agent_id, server_id, MAX_MCP_ACTIONS as i64],
+                |row| {
+                    let schema_json = row.get::<_, String>(4)?;
+                    Ok(McpCatalogItem {
+                        action_kind: row.get(0)?,
+                        action_id: row.get(1)?,
+                        display_name: row.get(2)?,
+                        description: row.get(3)?,
+                        schema: serde_json::from_str(&schema_json).map_err(|error| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                schema_json.len(),
+                                rusqlite::types::Type::Text,
+                                Box::new(error),
+                            )
+                        })?,
+                        permission_enabled: row.get(5)?,
+                    })
+                },
+            )?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(DatabaseError::from)
+            .map_err(DatabaseError::from);
+        records
     }
 
     pub fn set_mcp_action_permission(
@@ -682,7 +687,7 @@ impl Database {
              WHERE audit.agent_id = ?1
              ORDER BY audit.created_at DESC, audit.id DESC LIMIT ?2",
         )?;
-        statement
+        let records = statement
             .query_map(params![agent_id, MAX_MCP_AUDIT_ROWS], |row| {
                 Ok(McpAuditRecord {
                     id: row.get(0)?,
@@ -697,7 +702,8 @@ impl Database {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()
-            .map_err(DatabaseError::from)
+            .map_err(DatabaseError::from);
+        records
     }
 }
 
