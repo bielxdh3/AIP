@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -54,7 +55,8 @@ class RuntimeProtocolTests(unittest.TestCase):
 
     def test_health_cli_is_deterministic(self) -> None:
         source_root = Path(__file__).resolve().parents[1] / "src"
-        environment = {"PYTHONPATH": str(source_root)}
+        environment = os.environ.copy()
+        environment["PYTHONPATH"] = str(source_root)
         completed = subprocess.run(
             [sys.executable, "-m", "aip_runtime", "--health"],
             check=True,
