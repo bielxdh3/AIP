@@ -40,20 +40,20 @@
 - Consumes: `AgentMemory` and `search_agent_memories` with `{ agentId, query, status, category: null, sourceType: null }`.
 - Produces: exported `MemoryInspector({ agentId }: { agentId: string })`, a read-only collapsed inspector section.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Test rendering through `MemoryWorkspace` with a complete archived-memory fixture. Assert the inspector shows persisted content, status, source type, source message/conversation IDs, created/updated dates, and the unavailable-history label. Assert only `search_agent_memories` is called and no create/status/update command is invoked.
 
-- [ ] **Step 2: Run the targeted test and verify RED**
+- [x] **Step 2: Run the targeted test and verify RED**
 
 Run: `pnpm --filter @aip/desktop test -- memory-inspector.test.tsx`
 Expected: the test fails because the inspector section is not mounted.
 
-- [ ] **Step 3: Implement the minimal inspector module and mount**
+- [x] **Step 3: Implement the minimal inspector module and mount**
 
 Render all current record fields in Portuguese, with text/status filters, loading/error/empty states, and native `<details>/<summary>` disclosure. Label source IDs directly and state that earlier edit events are not stored. Add only the import and mount in the existing `memories` workspace branch of `App.tsx`.
 
-- [ ] **Step 4: Run focused verification**
+- [x] **Step 4: Run focused verification**
 
 Run: `pnpm --filter @aip/desktop test -- memory-inspector.test.tsx`
 Expected: PASS, including the read-only command assertion.
@@ -61,6 +61,6 @@ Expected: PASS, including the read-only command assertion.
 Run: `pnpm --filter @aip/desktop typecheck`
 Expected: exit 0.
 
-- [ ] **Step 5: Review the diff and commit**
+- [x] **Step 5: Review the diff and commit**
 
 Review changed paths and confirm the `App.tsx` hunk is limited to the memory branch. Commit one coherent change with exactly one `Co-authored-by: Codex <codex@openai.com>` trailer.
