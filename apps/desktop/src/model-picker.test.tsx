@@ -2,10 +2,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { OllamaModel } from "@aip/contracts";
+import type { ProviderModel } from "@aip/contracts";
 import { ModelPicker } from "./App";
 
-const models: OllamaModel[] = [
+const models: ProviderModel[] = [
   {
     ref: "ollama:llama3",
     providerModelId: "llama3",
@@ -70,6 +70,38 @@ function changeInput(element: HTMLInputElement, value: string) {
 }
 
 describe("ModelPicker", () => {
+  it("discloses remote context and cost before selection", async () => {
+    const remoteModel: ProviderModel = {
+      ...models[0]!,
+      ref: "litellm:openai/example-model",
+      providerModelId: "openai/example-model",
+      displayName: "Remote example",
+      size: 0,
+      family: null,
+      parameterSize: null,
+      quantization: null,
+      capabilities: ["completion", "remote"],
+    };
+    renderPicker(vi.fn(), {
+      models: [remoteModel],
+      value: null,
+      defaultOption: undefined,
+    });
+    const trigger = container?.querySelector<HTMLButtonElement>(
+      '[aria-haspopup="listbox"]',
+    );
+    if (trigger === null || trigger === undefined)
+      throw new Error("Missing trigger");
+
+    await act(async () => trigger.click());
+    const remoteOption = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((option) => option.textContent?.includes("Remote example"));
+    expect(remoteOption?.textContent).toContain("LiteLLM · remoto");
+    expect(remoteOption?.textContent).toContain("Envia contexto ao provedor");
+    expect(remoteOption?.textContent).toContain("pode gerar cobranças");
+  });
+
   it("opens, filters metadata, selects and closes after selection", async () => {
     const onSelect = vi.fn().mockResolvedValue(undefined);
     renderPicker(onSelect);
@@ -149,7 +181,7 @@ describe("ModelPicker", () => {
       throw new Error("Missing trigger");
     expect(trigger.textContent).toContain("ollama:missing");
     expect(trigger.textContent).toContain("Indisponível");
-    expect(container?.textContent).toContain("O Ollama não respondeu a tempo");
+    expect(container?.textContent).toContain("Provedor sem resposta");
 
     await act(async () => trigger.click());
     const unavailable = document.body.querySelector<HTMLElement>(
@@ -192,7 +224,7 @@ describe("ModelPicker", () => {
     if (trigger === null || trigger === undefined)
       throw new Error("Missing trigger");
     expect(trigger.getAttribute("aria-label")).toBe(
-      "Selecionar modelo · Llama 3 local · Ollama · 8B · Q4_K_M · llama · 2.0 GB · completion · Modelo local selecionado",
+      "Selecionar modelo · Llama 3 local · Ollama · local · 8B · Q4_K_M · llama · 2.0 GB · completion · Modelo local selecionado",
     );
   });
 

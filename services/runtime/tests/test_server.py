@@ -8,6 +8,7 @@ import time
 import unittest
 from typing import IO, Any, cast
 
+from aip_runtime.litellm import LiteLLMClient
 from aip_runtime.ollama import CancelledError, ConnectionLike, ProviderError
 from aip_runtime.server import RuntimeServer
 
@@ -180,6 +181,58 @@ def decoded_lines(output: io.StringIO) -> list[dict[str, object]]:
 
 
 class RuntimeServerTests(unittest.TestCase):
+    def test_litellm_route_is_rejected_when_opt_in_is_disabled(self) -> None:
+        output = LockedOutput()
+        local_client = FakeClient()
+        server = RuntimeServer(
+            output,  # type: ignore[arg-type]
+            local_client,  # type: ignore[arg-type]
+            litellm_enabled=False,
+        )
+        params = generation_params()
+        params["model"] = "litellm:openai/example-model"
+
+        server._start_generation("disabled-litellm", params)
+        failed = output.wait_for(
+            lambda line: (
+                line.get("event") == "generation.failed"
+                and line.get("requestId") == "disabled-litellm"
+            )
+        )
+        server.shutdown()
+
+        self.assertEqual(failed["errorCode"], "provider_disabled")
+        self.assertFalse(local_client.started.is_set())
+
+    def test_litellm_routing_failure_is_sanitized(self) -> None:
+        output = LockedOutput()
+        diagnostics: list[object] = []
+
+        def fail_with_secret(**_kwargs: object) -> object:
+            raise RuntimeError("Authorization: Bearer private-test-secret")
+
+        server = RuntimeServer(
+            output,  # type: ignore[arg-type]
+            diagnostic=diagnostics.append,
+            litellm_enabled=True,
+            litellm_client=LiteLLMClient(fail_with_secret),
+        )
+        params = generation_params()
+        params["model"] = "litellm:openai/example-model"
+
+        server._start_generation("failed-litellm", params)
+        failed = output.wait_for(
+            lambda line: (
+                line.get("event") == "generation.failed"
+                and line.get("requestId") == "failed-litellm"
+            )
+        )
+        server.shutdown()
+
+        self.assertEqual(failed["errorCode"], "provider_route_failed")
+        self.assertNotIn("private-test-secret", json.dumps(failed))
+        self.assertNotIn("private-test-secret", str(diagnostics))
+
     def test_session_survives_complete_cancel_and_provider_failure_until_shutdown(self) -> None:
         input_stream = QueueInput()
         output = LockedOutput()
@@ -282,7 +335,7 @@ class RuntimeServerTests(unittest.TestCase):
         self.assertEqual(server.serve(io.BytesIO(payload)), 0)
         lines = decoded_lines(output)
         by_id = {str(line.get("id")): line for line in lines}
-        self.assertEqual(by_id["discover"]["result"]["provider"], "ollama")  # type: ignore[index]
+        self.assertEqual(by_id["discover"]["result"]["provider"], "model_catalog")  # type: ignore[index]
         self.assertEqual(client.health_calls, 1)
         self.assertEqual(by_id["stop"]["result"], {"status": "stopping"})
         self.assertTrue(all(line.get("protocolVersion") == 1 for line in lines))

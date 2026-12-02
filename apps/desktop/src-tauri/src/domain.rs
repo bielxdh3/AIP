@@ -185,7 +185,7 @@ pub enum ProviderState {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OllamaModel {
+pub struct ProviderModel {
     #[serde(rename = "ref")]
     pub model_ref: String,
     pub provider_model_id: String,
@@ -202,7 +202,7 @@ pub struct OllamaModel {
 pub struct ProviderSnapshot {
     pub state: ProviderState,
     pub detail_code: String,
-    pub models: Vec<OllamaModel>,
+    pub models: Vec<ProviderModel>,
     pub refreshed_at: Option<i64>,
 }
 

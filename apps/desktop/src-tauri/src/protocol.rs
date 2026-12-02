@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::domain::{
-    OllamaModel, PhaseOneEvent, ProviderSnapshot, ProviderState, MAX_DISCOVERED_MODELS,
+    PhaseOneEvent, ProviderModel, ProviderSnapshot, ProviderState, MAX_DISCOVERED_MODELS,
     MAX_PROVIDER_ERROR_BYTES, MAX_STREAM_CHUNK_BYTES,
 };
 
@@ -204,13 +204,16 @@ fn parse_result(id: String, result: Value) -> Result<RuntimeOutput, ()> {
             Err(())
         };
     }
-    if result.get("provider").and_then(Value::as_str) == Some("ollama") {
+    if matches!(
+        result.get("provider").and_then(Value::as_str),
+        Some("ollama" | "model_catalog")
+    ) {
         let state = match result.get("state").and_then(Value::as_str) {
             Some("available") => ProviderState::Available,
             Some("empty") => ProviderState::Empty,
             _ => return Err(()),
         };
-        let models: Vec<OllamaModel> =
+        let models: Vec<ProviderModel> =
             serde_json::from_value(result.get("models").cloned().ok_or(())?).map_err(|_| ())?;
         if models.len() > MAX_DISCOVERED_MODELS || models.iter().any(|model| !valid_model(model)) {
             return Err(());
@@ -326,8 +329,9 @@ fn parse_event(value: Value) -> Result<RuntimeOutput, ()> {
     }))
 }
 
-fn valid_model(model: &OllamaModel) -> bool {
-    model.model_ref == format!("ollama:{}", model.provider_model_id)
+fn valid_model(model: &ProviderModel) -> bool {
+    (model.model_ref == format!("ollama:{}", model.provider_model_id)
+        || model.model_ref == format!("litellm:{}", model.provider_model_id))
         && valid_provider_model_id(&model.provider_model_id)
         && !model.display_name.is_empty()
         && model.display_name.len() <= 200
@@ -390,9 +394,14 @@ mod tests {
 
     #[test]
     fn discovery_and_stream_events_are_bounded_and_correlated() {
-        let discovery = r#"{"protocolVersion":1,"id":"discover","result":{"provider":"ollama","state":"available","models":[{"ref":"ollama:test:latest","providerModelId":"test:latest","displayName":"test:latest","size":42,"family":"test","parameterSize":"1B","quantization":"Q4","capabilities":[]}]}}"#;
+        let discovery = r#"{"protocolVersion":1,"id":"discover","result":{"provider":"model_catalog","state":"available","models":[{"ref":"ollama:test:latest","providerModelId":"test:latest","displayName":"test:latest","size":42,"family":"test","parameterSize":"1B","quantization":"Q4","capabilities":[]}]}}"#;
         assert!(matches!(
             parse_runtime_output(discovery),
+            Ok(RuntimeOutput::Provider { .. })
+        ));
+        let remote_discovery = r#"{"protocolVersion":1,"id":"remote-discover","result":{"provider":"model_catalog","state":"available","models":[{"ref":"litellm:openai/example-model","providerModelId":"openai/example-model","displayName":"openai/example-model","size":0,"family":null,"parameterSize":null,"quantization":null,"capabilities":["completion","remote"]}]}}"#;
+        assert!(matches!(
+            parse_runtime_output(remote_discovery),
             Ok(RuntimeOutput::Provider { .. })
         ));
         let chunk = r#"{"protocolVersion":1,"event":"generation.chunk","requestId":"request","agentId":"agent","conversationId":"conversation","assistantMessageId":"message","sequence":1,"content":"hello"}"#;

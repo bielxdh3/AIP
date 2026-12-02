@@ -68,7 +68,7 @@ export type AppSnapshot = {
 export type ProviderState =
   "checking" | "available" | "empty" | "unavailable" | "malformed" | "timeout";
 
-export type OllamaModel = {
+export type ProviderModel = {
   ref: string;
   providerModelId: string;
   displayName: string;
@@ -82,7 +82,7 @@ export type OllamaModel = {
 export type ProviderSnapshot = {
   state: ProviderState;
   detailCode: string;
-  models: OllamaModel[];
+  models: ProviderModel[];
   refreshedAt: number | null;
 };
 
@@ -96,11 +96,22 @@ function providerBoundedText(value: unknown, maximum: number): value is string {
     });
 }
 
-function parseOllamaModel(value: unknown): OllamaModel | null {
+function validLiteLLMModelId(value: unknown): value is string {
+  return providerBoundedText(value, 200) &&
+    Array.from(value).every((character) => {
+      const code = character.charCodeAt(0);
+      return (code >= 48 && code <= 57) ||
+        (code >= 65 && code <= 90) ||
+        (code >= 97 && code <= 122) ||
+        ".:_/-".includes(character);
+    });
+}
+
+function parseProviderModel(value: unknown): ProviderModel | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return null;
   }
-  const candidate = value as Partial<OllamaModel>;
+  const candidate = value as Partial<ProviderModel>;
   const capabilities = candidate.capabilities;
   const validCapabilities = Array.isArray(capabilities) &&
     capabilities.length <= 16 &&
@@ -109,9 +120,14 @@ function parseOllamaModel(value: unknown): OllamaModel | null {
     (candidate.family === null || providerBoundedText(candidate.family, 128)) &&
     (candidate.parameterSize === null || providerBoundedText(candidate.parameterSize, 64)) &&
     (candidate.quantization === null || providerBoundedText(candidate.quantization, 64));
+  const modelProvider = candidate.ref?.startsWith("litellm:") ? "litellm" : "ollama";
+  const validModelId = modelProvider === "litellm"
+    ? validLiteLLMModelId(candidate.providerModelId)
+    : providerBoundedText(candidate.providerModelId, 200);
   return providerBoundedText(candidate.ref, 208) &&
-    providerBoundedText(candidate.providerModelId, 200) &&
-    candidate.ref === `ollama:${candidate.providerModelId}` &&
+    validModelId &&
+    (candidate.ref === `ollama:${candidate.providerModelId}` ||
+      (modelProvider === "litellm" && candidate.ref === `litellm:${candidate.providerModelId}`)) &&
     providerBoundedText(candidate.displayName, 200) &&
     typeof candidate.size === "number" &&
     Number.isSafeInteger(candidate.size) &&
@@ -119,7 +135,7 @@ function parseOllamaModel(value: unknown): OllamaModel | null {
     candidate.size <= 2 ** 50 &&
     validMetadata &&
     validCapabilities
-    ? candidate as OllamaModel
+    ? candidate as ProviderModel
     : null;
 }
 
@@ -132,7 +148,7 @@ export function parseProviderSnapshot(value: unknown): ProviderSnapshot | null {
   const detailCode = candidate.detailCode;
   const refreshedAt = candidate.refreshedAt;
   const models = Array.isArray(candidate.models) && candidate.models.length <= 64
-    ? candidate.models.map(parseOllamaModel)
+    ? candidate.models.map(parseProviderModel)
     : null;
   return Object.keys(candidate).every((key) => ["state", "detailCode", "models", "refreshedAt"].includes(key)) &&
     ["checking", "available", "empty", "unavailable", "malformed", "timeout"].includes(
@@ -140,7 +156,7 @@ export function parseProviderSnapshot(value: unknown): ProviderSnapshot | null {
   ) &&
     providerBoundedText(detailCode, 128) &&
     models !== null &&
-    models.every((model): model is OllamaModel => model !== null) &&
+    models.every((model): model is ProviderModel => model !== null) &&
     (refreshedAt === null ||
       (typeof refreshedAt === "number" &&
         Number.isSafeInteger(refreshedAt) &&

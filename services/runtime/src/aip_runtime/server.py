@@ -5,12 +5,21 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import IO, Any
+from typing import IO, Any, Protocol
 
 from .diagnostics import emit_diagnostic, emit_trace
+from .litellm import (
+    LiteLLMClient,
+    configured_litellm_models,
+    litellm_enabled as is_litellm_enabled,
+    litellm_model_details,
+    litellm_sdk_available,
+    valid_litellm_model_id,
+)
 from .ollama import CancelledError, ConnectionLike, OllamaClient, ProviderError
 from .protocol import (
     MAX_CONTEXT_BYTES,
+    MAX_DISCOVERED_MODELS,
     MAX_HISTORY_MESSAGES,
     MAX_MESSAGE_BYTES,
     MAX_USER_MESSAGE_BYTES,
@@ -31,6 +40,7 @@ class ActiveGeneration:
     agent_id: str
     conversation_id: str
     assistant_message_id: str
+    provider: str = "ollama"
     cancel_event: threading.Event = field(default_factory=threading.Event)
     connection: ConnectionLike | None = None
     thread: threading.Thread | None = None
@@ -43,6 +53,19 @@ class ActiveGeneration:
     runtime_terminal_emitted: int = 0
 
 
+class StreamingClient(Protocol):
+    def stream_chat(
+        self,
+        *,
+        model_id: str,
+        messages: list[dict[str, str]],
+        keep_alive_minutes: int,
+        cancel_event: threading.Event,
+        observe_connection: Any,
+        emit_chunk: Any,
+    ) -> None: ...
+
+
 class RuntimeServer:
     def __init__(
         self,
@@ -51,10 +74,14 @@ class RuntimeServer:
         diagnostic: Callable[[object], None] = emit_diagnostic,
         trace: Callable[..., None] = emit_trace,
         provider_manager: OllamaRuntimeManager | None = None,
+        litellm_enabled: bool | None = None,
+        litellm_client: LiteLLMClient | None = None,
     ) -> None:
         self._output = output
         self._client = client or OllamaClient()
         self._provider_manager = provider_manager or OllamaRuntimeManager(client=self._client)
+        self._litellm_enabled = is_litellm_enabled() if litellm_enabled is None else litellm_enabled
+        self._litellm_client = litellm_client
         self._diagnostic = diagnostic
         self._trace = trace
         self._write_lock = threading.Lock()
@@ -135,7 +162,7 @@ class RuntimeServer:
                 active.cancel_event.set()
                 connection = active.connection
         if connection is not None:
-            self._close_connection(connection)
+            self._close_connection(connection, active.provider if active is not None else "ollama")
         with self._generation_lock:
             generation_workers = list(self._generation_workers)
         for worker in generation_workers:
@@ -149,12 +176,23 @@ class RuntimeServer:
         def run() -> None:
             try:
                 if operation == "discover":
-                    models = self._provider_manager.discover()
+                    remote_models = (
+                        configured_litellm_models()
+                        if self._litellm_enabled and litellm_sdk_available()
+                        else []
+                    )
+                    try:
+                        models = self._provider_manager.discover()
+                    except ProviderError:
+                        if not remote_models:
+                            raise
+                        models = []
+                    models.extend(remote_models[: max(0, MAX_DISCOVERED_MODELS - len(models))])
                     self._write(
                         result_response(
                             request_id,
                             {
-                                "provider": "ollama",
+                                "provider": "model_catalog",
                                 "state": "available" if models else "empty",
                                 "models": models,
                             },
@@ -162,7 +200,12 @@ class RuntimeServer:
                     )
                 else:
                     model_id = bounded_identifier(params.get("model"), "invalid_model")
-                    details = self._client.show(model_id)
+                    if model_id.startswith("litellm:"):
+                        if not self._litellm_enabled:
+                            raise ProviderError("provider_disabled")
+                        details = litellm_model_details(model_id.removeprefix("litellm:"))
+                    else:
+                        details = self._client.show(model_id)
                     self._write(result_response(request_id, {"model": details}))
             except (ProtocolError, ProviderError) as error:
                 code = error.code
@@ -196,7 +239,7 @@ class RuntimeServer:
             with self._active_lock:
                 if self._active is active:
                     active.connection = connection
-            if connection is not None:
+            if connection is not None and active.provider == "ollama":
                 self._trace(
                     "ollama.connected",
                     request_id=active.request_id,
@@ -209,7 +252,7 @@ class RuntimeServer:
             active.provider_chunks_received += 1
             active.provider_bytes_received += len(content.encode("utf-8"))
             active.provider_characters_received += len(content)
-            if sequence == 1:
+            if sequence == 1 and active.provider == "ollama":
                 self._trace(
                     "ollama.first_chunk",
                     request_id=active.request_id,
@@ -244,11 +287,13 @@ class RuntimeServer:
                 messages = params["messages"]
                 keep_alive = int(params["keepAliveMinutes"])
                 assert isinstance(messages, list)
-                self._trace(
-                    "ollama.request.started",
-                    request_id=active.request_id,
-                    model=model,
-                )
+                client, model_id = self._client_for_model(model)
+                if active.provider == "ollama":
+                    self._trace(
+                        "ollama.request.started",
+                        request_id=active.request_id,
+                        model=model,
+                    )
                 self._trace(
                     "provider.stream.started",
                     request_id=active.request_id,
@@ -257,10 +302,10 @@ class RuntimeServer:
                 # Discovery normally warms this manager, but generation must also
                 # enforce the provider-ready contract when a packaged app starts
                 # between refreshes or Ollama was restarted by the Owner.
-                if callable(getattr(self._client, "health", None)):
+                if active.provider == "ollama" and callable(getattr(self._client, "health", None)):
                     self._provider_manager.ensure_ready()
-                self._client.stream_chat(
-                    model_id=model,
+                client.stream_chat(
+                    model_id=model_id,
                     messages=messages,
                     keep_alive_minutes=keep_alive,
                     cancel_event=active.cancel_event,
@@ -275,18 +320,27 @@ class RuntimeServer:
                 )
             except CancelledError:
                 terminal = "generation.cancelled"
-                self._diagnostic("ollama_stream_cancelled")
+                self._diagnostic(
+                    "ollama_stream_cancelled"
+                    if active.provider == "ollama"
+                    else "litellm_stream_cancelled"
+                )
             except ProviderError as error:
                 terminal = "generation.failed"
                 error_code = error.code
-                self._diagnostic("ollama_stream_failed")
-                self._trace(
-                    "ollama.request.failed",
-                    request_id=active.request_id,
-                    model=str(params.get("model", "")),
-                    error_code=error_code,
-                    counters=self._stream_counters(active),
+                self._diagnostic(
+                    "ollama_stream_failed"
+                    if active.provider == "ollama"
+                    else "litellm_stream_failed"
                 )
+                if active.provider == "ollama":
+                    self._trace(
+                        "ollama.request.failed",
+                        request_id=active.request_id,
+                        model=str(params.get("model", "")),
+                        error_code=error_code,
+                        counters=self._stream_counters(active),
+                    )
             except Exception:
                 terminal = "generation.failed"
                 error_code = "generation_failed_unknown"
@@ -327,7 +381,7 @@ class RuntimeServer:
                             error_code=error_code,
                             counters=self._stream_counters(active),
                         )
-                        if terminal == "generation.complete":
+                        if terminal == "generation.complete" and active.provider == "ollama":
                             self._trace(
                                 "ollama.request.completed",
                                 request_id=active.request_id,
@@ -368,14 +422,30 @@ class RuntimeServer:
             active.cancel_event.set()
             connection = active.connection
         if connection is not None:
-            self._close_connection(connection)
+            self._close_connection(connection, active.provider)
         self._write(result_response(request_id, {"status": "cancelling"}))
 
-    def _close_connection(self, connection: ConnectionLike) -> None:
+    def _close_connection(self, connection: ConnectionLike, provider: str = "ollama") -> None:
         try:
             connection.close()
         except Exception:
-            self._diagnostic("ollama_cancel_close_failed")
+            self._diagnostic(
+                "ollama_cancel_close_failed"
+                if provider == "ollama"
+                else "litellm_cancel_close_failed"
+            )
+
+    def _client_for_model(self, model: str) -> tuple[StreamingClient, str]:
+        if not model.startswith("litellm:"):
+            return self._client, model
+        if not self._litellm_enabled:
+            raise ProviderError("provider_disabled")
+        model_id = model.removeprefix("litellm:")
+        if not valid_litellm_model_id(model_id):
+            raise ProviderError("provider_model_invalid")
+        if self._litellm_client is None:
+            self._litellm_client = LiteLLMClient()
+        return self._litellm_client, model_id
 
     @staticmethod
     def _validate_generation(request_id: str, params: dict[str, Any]) -> ActiveGeneration:
@@ -387,6 +457,11 @@ class RuntimeServer:
         model = bounded_identifier(params.get("model"), "invalid_model")
         if model.startswith("ollama:"):
             raise ProtocolError("invalid_model")
+        provider = "ollama"
+        if model.startswith("litellm:"):
+            if not valid_litellm_model_id(model.removeprefix("litellm:")):
+                raise ProtocolError("invalid_model")
+            provider = "litellm"
         keep_alive = params.get("keepAliveMinutes")
         if (
             not isinstance(keep_alive, int)
@@ -420,6 +495,7 @@ class RuntimeServer:
             agent_id=agent_id,
             conversation_id=conversation_id,
             assistant_message_id=assistant_message_id,
+            provider=provider,
         )
 
     def _event(

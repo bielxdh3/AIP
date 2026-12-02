@@ -3037,9 +3037,7 @@ impl ChatCoordinator {
                     .collect::<Vec<_>>()
             })
             .ok_or("operation_unavailable")?;
-        let provider_model_id = job
-            .model_ref
-            .strip_prefix("ollama:")
+        let provider_model_id = model_ref_for_runtime(&job.model_ref)
             .filter(|model| valid_provider_model_id(model))
             .ok_or("model_unavailable")?;
         generation_request(
@@ -3363,9 +3361,7 @@ fn build_generation_request_from_database(
         )
         .map_err(|_| "persistence_failed")?;
     let messages = assemble_context(&agent, context);
-    let provider_model_id = job
-        .model_ref
-        .strip_prefix("ollama:")
+    let provider_model_id = model_ref_for_runtime(&job.model_ref)
         .filter(|model| valid_provider_model_id(model))
         .ok_or("model_unavailable")?;
     generation_request(
@@ -3378,6 +3374,16 @@ fn build_generation_request_from_database(
         &messages,
     )
     .map_err(|_| "protocol_encoding_failed")
+}
+
+fn model_ref_for_runtime(model_ref: &str) -> Option<&str> {
+    if let Some(model_id) = model_ref.strip_prefix("ollama:") {
+        return Some(model_id);
+    }
+    model_ref
+        .strip_prefix("litellm:")
+        .filter(|model_id| valid_provider_model_id(model_id))
+        .map(|_| model_ref)
 }
 
 fn job_from_attempt(
@@ -3685,7 +3691,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use crate::domain::{ConversationMessage, OllamaModel, ProviderState};
+    use crate::domain::{ConversationMessage, ProviderModel, ProviderState};
     use uuid::Uuid;
 
     use super::*;
@@ -3809,7 +3815,7 @@ mod tests {
     #[test]
     fn explicit_retry_bypasses_only_a_selection_block_for_an_available_model() {
         let mut provider = available_provider();
-        provider.models.push(OllamaModel {
+        provider.models.push(ProviderModel {
             model_ref: "ollama:installed".into(),
             provider_model_id: "installed".into(),
             display_name: "Installed".into(),
@@ -5254,7 +5260,7 @@ mod tests {
         let provider = ProviderSnapshot {
             state: ProviderState::Checking,
             detail_code: "provider_checking".into(),
-            models: vec![OllamaModel {
+            models: vec![ProviderModel {
                 model_ref: "ollama:test".into(),
                 provider_model_id: "test".into(),
                 display_name: "Test".into(),

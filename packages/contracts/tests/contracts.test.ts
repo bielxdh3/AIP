@@ -441,7 +441,7 @@ describe("voice contracts", () => {
     expect(parseLocalProvider({ ...provider, kind: "visual", protocolVersion: "aip-voice-v1" })).toBeNull();
   });
 
-  it("accepts bounded Ollama snapshots and rejects malformed models", () => {
+  it("accepts bounded local and explicitly remote provider models", () => {
     const snapshot = {
       state: "available" as const,
       detailCode: "provider_available",
@@ -459,6 +459,23 @@ describe("voice contracts", () => {
     };
     const model = snapshot.models[0]!;
     expect(parseProviderSnapshot(snapshot)).not.toBeNull();
+    const remoteModel = {
+      ...model,
+      ref: "litellm:openai/fixture-model",
+      providerModelId: "openai/fixture-model",
+      capabilities: ["completion", "remote"],
+    };
+    expect(parseProviderSnapshot({ ...snapshot, models: [remoteModel] })).not.toBeNull();
+    expect(
+      parseProviderSnapshot({
+        ...snapshot,
+        models: [{
+          ...remoteModel,
+          ref: "litellm:openai/model with spaces",
+          providerModelId: "openai/model with spaces",
+        }],
+      }),
+    ).toBeNull();
     expect(
       parseProviderSnapshot({
         ...snapshot,

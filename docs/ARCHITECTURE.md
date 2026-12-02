@@ -142,6 +142,17 @@ and `[::]`) are normalized to `127.0.0.1` before probing or managed launch, so n
 bind occurs. The UI must show an unavailable status without failing when neither policy path
 is ready.
 
+### 3.5 Optional LiteLLM SDK
+
+The managed Python runtime can include the optional LiteLLM Core SDK. It is disabled unless
+the Owner sets `AIP_LITELLM_ENABLED=1`; configured model identifiers are read from
+`AIP_LITELLM_MODELS` without contacting a provider during discovery. Rust forwards a fixed
+provider credential environment allowlist only while that flag is enabled. A remote model is
+not eligible for implicit Auto routing and can run only after the Owner selects its
+`litellm:<provider>/<model>` reference. The UI labels the route as remote and warns that
+conversation context leaves the device and may incur charges. Ollama remains the default,
+local route, and remote provider errors do not trigger an unrequested model switch.
+
 ## 4. Inter-process communication
 
 Initial Rust-to-Python communication uses newline-delimited JSON messages over managed child-process stdin/stdout.

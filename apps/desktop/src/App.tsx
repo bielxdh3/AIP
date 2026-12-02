@@ -112,7 +112,7 @@ import type {
   ToolPermission,
   ToolSession,
   ProviderSnapshot,
-  OllamaModel,
+  ProviderModel,
   PhaseOneEvent,
   PhaseOneState,
   WorkspaceRoot,
@@ -789,27 +789,27 @@ const modelPickerStateCopy: Record<
   { label: string; detail: string }
 > = {
   checking: {
-    label: "Verificando modelos locais…",
-    detail: "Aguarde a resposta do Ollama.",
+    label: "Verificando modelos…",
+    detail: "Aguarde a resposta dos provedores configurados.",
   },
   available: {
-    label: "Nenhum modelo local disponível",
-    detail: "Instale ou atualize um modelo local para continuar.",
+    label: "Modelos disponíveis",
+    detail: "Escolha um dos modelos configurados para continuar.",
   },
   empty: {
-    label: "Nenhum modelo local disponível",
-    detail: "O Ollama está ativo, mas não há modelos instalados.",
+    label: "Nenhum modelo disponível",
+    detail: "Configure um modelo para continuar.",
   },
   unavailable: {
-    label: "Ollama indisponível",
-    detail: "Inicie o Ollama para consultar os modelos locais.",
+    label: "Provedor indisponível",
+    detail: "Verifique os provedores configurados.",
   },
   malformed: {
-    label: "Resposta inválida do Ollama",
+    label: "Resposta inválida do provedor",
     detail: "O provedor devolveu dados que não puderam ser usados.",
   },
   timeout: {
-    label: "O Ollama não respondeu a tempo",
+    label: "Provedor sem resposta",
     detail: "Tente atualizar os modelos novamente.",
   },
 };
@@ -820,13 +820,22 @@ function modelSizeLabel(size: number): string | null {
   return `${gigabytes >= 1 ? gigabytes.toFixed(1) : (size / 1_000_000).toFixed(0)} ${gigabytes >= 1 ? "GB" : "MB"}`;
 }
 
+function providerModelLabel(model: ProviderModel): string {
+  return model.ref.startsWith("litellm:")
+    ? "LiteLLM · remoto"
+    : "Ollama · local";
+}
+
 function modelOption(
-  model: OllamaModel,
+  model: ProviderModel,
   unavailable = false,
 ): ModelPickerOption {
   const capabilities = model.capabilities ?? [];
   const metadata = [
-    "Ollama",
+    providerModelLabel(model),
+    model.ref.startsWith("litellm:")
+      ? "Envia contexto ao provedor e pode gerar cobranças"
+      : null,
     model.parameterSize,
     model.quantization,
     model.family,
@@ -872,7 +881,7 @@ export function ModelPicker({
 }: {
   label: string;
   ariaLabel?: string;
-  models: OllamaModel[];
+  models: ProviderModel[];
   value: string | null;
   providerState: ProviderSnapshot["state"];
   defaultOption?: { label: string; detail: string };
@@ -959,7 +968,7 @@ export function ModelPicker({
   const stateCopy = modelPickerStateCopy[providerState];
   const triggerLabel =
     selectedOption?.label ??
-    (models.length > 0 ? "Selecione um modelo local" : stateCopy.label);
+    (models.length > 0 ? "Selecione um modelo" : stateCopy.label);
   const triggerDetail = selectedOption?.detail ?? stateCopy.detail;
   const triggerAccessibleLabel = compact
     ? [ariaLabel ?? label, triggerLabel, triggerDetail, statusText]
@@ -1253,7 +1262,7 @@ function MessageItem({
   variants?: Array<{ id: string; branchId: string; active: boolean }>;
   onSelectVariant?: (id: string) => void;
   retrying: boolean;
-  models: OllamaModel[];
+  models: ProviderModel[];
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(message.content);
@@ -10726,7 +10735,7 @@ function settingsAgentStatus(
 }
 
 function modelListFromPhases(phases: Record<string, PhaseOneState>) {
-  const models = new Map<string, OllamaModel>();
+  const models = new Map<string, ProviderModel>();
   for (const phase of Object.values(phases)) {
     for (const model of phase.provider.models) models.set(model.ref, model);
   }
@@ -10738,7 +10747,7 @@ function SettingsModelsPanel({
   models,
 }: {
   provider: ProviderSnapshot | null;
-  models: OllamaModel[];
+  models: ProviderModel[];
 }) {
   const [preferences, updatePreferences] = useModelPreferences();
   const policyOptions = MODEL_POLICY_MODES.map((value) => ({
@@ -10746,6 +10755,9 @@ function SettingsModelsPanel({
     label: modelPolicyLabels[value],
   }));
   const providerState = provider?.state ?? "checking";
+  const hasRemoteModels = models.some((model) =>
+    model.ref.startsWith("litellm:"),
+  );
 
   function toggleRef(
     refs: string[],
@@ -10782,13 +10794,20 @@ function SettingsModelsPanel({
           }}
         />
         <p className="readable-helper" role="status">
-          Provedor local: {providerStateLabels[providerState]}.
+          Provedor de modelos: {providerStateLabels[providerState]}.
         </p>
       </div>
+      {hasRemoteModels ? (
+        <p className="readable-helper" role="note">
+          Modelos LiteLLM enviam o contexto da conversa ao provedor configurado
+          e podem gerar cobranças. Selecione um modelo remoto de forma
+          explícita.
+        </p>
+      ) : null}
       {models.length === 0 ? (
         <p className="readable-helper">
-          Nenhum modelo conhecido no momento. Atualize os modelos na conversa
-          quando o provedor local estiver disponível.
+          Nenhum modelo conhecido no momento. Atualize a lista de modelos na
+          conversa quando um provedor estiver disponível.
         </p>
       ) : (
         <div className="settings-model-list" aria-label="Modelos conhecidos">
@@ -10810,7 +10829,9 @@ function SettingsModelsPanel({
                 <header>
                   <div>
                     <h3>{model.displayName}</h3>
-                    <p className="readable-helper">Provedor: Ollama</p>
+                    <p className="readable-helper">
+                      Provedor: {providerModelLabel(model)}
+                    </p>
                   </div>
                   <div className="settings-model-badges">
                     {preferred ? (

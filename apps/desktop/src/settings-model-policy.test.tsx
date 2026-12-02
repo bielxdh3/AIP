@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AppSnapshot,
-  OllamaModel,
+  ProviderModel,
   PhaseOneState,
   ProvisionalAgent,
 } from "@aip/contracts";
@@ -23,7 +23,7 @@ const { invoke, listen } = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
 
-const model: OllamaModel = {
+const model: ProviderModel = {
   ref: "ollama:llama3",
   providerModelId: "llama3",
   displayName: "Llama 3 local",
@@ -208,7 +208,7 @@ describe("SettingsSurface model policy", () => {
     );
     const text = modelCard?.textContent ?? "";
     expect(text).toContain("Llama 3 local");
-    expect(text).toContain("Provedor: Ollama");
+    expect(text).toContain("Provedor: Ollama · local");
     expect(text).toContain("Ref. do modeloollama:llama3");
     expect(text).toContain("Ref. no provedorllama3");
     expect(text).toContain("Famíliallama");
@@ -216,6 +216,33 @@ describe("SettingsSurface model policy", () => {
     expect(text).toContain("QuantizaçãoQ4_K_M");
     expect(text).toContain("CargaNão informada pelo snapshot do provedor");
     expect(text).toContain("Provedor disponível");
+  });
+
+  it("labels LiteLLM models as remote and explains their data and cost impact", async () => {
+    const remoteModel: ProviderModel = {
+      ...model,
+      ref: "litellm:openai/example-model",
+      providerModelId: "openai/example-model",
+      displayName: "openai/example-model",
+      size: 0,
+      family: null,
+      parameterSize: null,
+      quantization: null,
+      capabilities: ["completion", "remote"],
+    };
+    const localModels = provider.models;
+    provider.models = [remoteModel];
+    try {
+      await renderSurface();
+      await openSection("Modelos");
+      expect(container?.textContent).toContain("LiteLLM · remoto");
+      expect(container?.textContent).toContain("podem gerar cobranças");
+      expect(container?.textContent).toContain(
+        "Selecione um modelo remoto de forma explícita.",
+      );
+    } finally {
+      provider.models = localModels;
+    }
   });
 
   it("persists hide/show, Auto eligibility, preferred, fallback and policy choices", async () => {
