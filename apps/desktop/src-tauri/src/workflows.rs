@@ -510,7 +510,10 @@ fn valid_checkpoint_shape(checkpoint: &Value, status: &str) -> bool {
 
 fn workflow_transition_allowed(current: &str, next: &str) -> bool {
     match current {
-        "starting" => matches!(next, "running" | "failed" | "cancelled"),
+        "starting" => matches!(
+            next,
+            "running" | "awaiting_rust" | "awaiting_approval" | "failed" | "cancelled"
+        ),
         "running" => matches!(
             next,
             "running"
@@ -568,6 +571,14 @@ mod tests {
     use serde_json::json;
 
     use crate::database::{Database, ASTRA_ID};
+
+    #[test]
+    fn workflow_start_can_transition_to_awaiting_approval() {
+        assert!(super::workflow_transition_allowed(
+            "starting",
+            "awaiting_approval"
+        ));
+    }
 
     #[test]
     fn workflow_checkpoints_are_run_scoped_idempotent_and_owner_bound() {

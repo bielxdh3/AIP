@@ -4217,6 +4217,10 @@ mod tests {
             .execute("DELETE FROM schema_migrations WHERE version >= 21", [])
             .unwrap();
         connection
+            .execute("DROP TABLE workflow_checkpoints", [])
+            .unwrap();
+        connection.execute("DROP TABLE workflow_runs", []).unwrap();
+        connection
             .execute("DROP TABLE voice_operation_records", [])
             .unwrap();
         drop(connection);
