@@ -347,6 +347,21 @@ mod tests {
     use super::{TimelineAttribution, TimelineQuery};
     use crate::database::{Database, DatabaseError, ASTRA_ID, LUMA_ID, OWNER_ID};
 
+    struct TestCoreEvent<'a> {
+        id: &'a str,
+        agent_id: &'a str,
+        kind: &'a str,
+        subject_type: &'a str,
+        subject_ref: &'a str,
+        source_kind: &'a str,
+        source_reference: Option<&'a str>,
+        confidence: f64,
+        status: &'a str,
+        related_event_id: Option<&'a str>,
+        created_at: i64,
+        payload: &'a Value,
+    }
+
     fn test_path() -> PathBuf {
         std::env::temp_dir()
             .join(format!("aip-timeline-test-{}", Uuid::now_v7()))
@@ -357,21 +372,7 @@ mod tests {
         let _ = fs::remove_dir_all(path.parent().expect("test path should have a parent"));
     }
 
-    fn insert_core_event(
-        database: &Database,
-        id: &str,
-        agent_id: &str,
-        kind: &str,
-        subject_type: &str,
-        subject_ref: &str,
-        source_kind: &str,
-        source_reference: Option<&str>,
-        confidence: f64,
-        status: &str,
-        related_event_id: Option<&str>,
-        created_at: i64,
-        payload: &Value,
-    ) {
+    fn insert_core_event(database: &Database, event: TestCoreEvent<'_>) {
         database
             .open()
             .unwrap()
@@ -382,21 +383,21 @@ mod tests {
                   related_event_id, created_at, terminal_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, NULL, ?14, ?15, ?15)",
                 params![
-                    id,
-                    agent_id,
+                    event.id,
+                    event.agent_id,
                     OWNER_ID,
-                    format!("timeline-{id}"),
-                    kind,
-                    subject_type,
-                    subject_ref,
-                    source_kind,
-                    source_reference,
+                    format!("timeline-{}", event.id),
+                    event.kind,
+                    event.subject_type,
+                    event.subject_ref,
+                    event.source_kind,
+                    event.source_reference,
                     "timeline test event",
-                    confidence,
-                    payload.to_string(),
-                    status,
-                    related_event_id,
-                    created_at,
+                    event.confidence,
+                    event.payload.to_string(),
+                    event.status,
+                    event.related_event_id,
+                    event.created_at,
                 ],
             )
             .unwrap();
@@ -426,33 +427,37 @@ mod tests {
         let database = Database::initialize(&path).unwrap();
         insert_core_event(
             &database,
-            "opinion-original",
-            ASTRA_ID,
-            "opinion_evidence",
-            "topic",
-            "example-topic",
-            "model_inference",
-            Some("message:original"),
-            0.45,
-            "superseded",
-            None,
-            100,
-            &json!({"classification": "impression", "claimValue": "Original inference"}),
+            TestCoreEvent {
+                id: "opinion-original",
+                agent_id: ASTRA_ID,
+                kind: "opinion_evidence",
+                subject_type: "topic",
+                subject_ref: "example-topic",
+                source_kind: "model_inference",
+                source_reference: Some("message:original"),
+                confidence: 0.45,
+                status: "superseded",
+                related_event_id: None,
+                created_at: 100,
+                payload: &json!({"classification": "impression", "claimValue": "Original inference"}),
+            },
         );
         insert_core_event(
             &database,
-            "opinion-correction",
-            ASTRA_ID,
-            "opinion_evidence",
-            "topic",
-            "example-topic",
-            "owner_testimony",
-            Some("owner"),
-            1.0,
-            "applied",
-            Some("opinion-original"),
-            200,
-            &json!({"classification": "verified_fact", "claimValue": "Owner correction"}),
+            TestCoreEvent {
+                id: "opinion-correction",
+                agent_id: ASTRA_ID,
+                kind: "opinion_evidence",
+                subject_type: "topic",
+                subject_ref: "example-topic",
+                source_kind: "owner_testimony",
+                source_reference: Some("owner"),
+                confidence: 1.0,
+                status: "applied",
+                related_event_id: Some("opinion-original"),
+                created_at: 200,
+                payload: &json!({"classification": "verified_fact", "claimValue": "Owner correction"}),
+            },
         );
 
         let before: i64 = database
@@ -574,18 +579,20 @@ mod tests {
         ] {
             insert_core_event(
                 &database,
-                id,
-                agent_id,
-                kind,
-                subject_type,
-                subject_ref,
-                "owner_testimony",
-                Some("owner"),
-                confidence,
-                "applied",
-                None,
-                created_at,
-                &json!({"classification": "reported_experience"}),
+                TestCoreEvent {
+                    id,
+                    agent_id,
+                    kind,
+                    subject_type,
+                    subject_ref,
+                    source_kind: "owner_testimony",
+                    source_reference: Some("owner"),
+                    confidence,
+                    status: "applied",
+                    related_event_id: None,
+                    created_at,
+                    payload: &json!({"classification": "reported_experience"}),
+                },
             );
         }
 
