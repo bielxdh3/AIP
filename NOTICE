@@ -2,3 +2,26 @@ A.I.P. — Agentes Independentes Personalizáveis
 Copyright 2026 bielxdh3
 
 This product includes software developed for the AIP project.
+
+The desktop bundle includes React Flow `@xyflow/react@12.12.1` and its resolved
+runtime dependencies: `@xyflow/system@0.0.84`, `classcat@5.0.5`, `zustand@4.5.7`,
+`use-sync-external-store@1.7.0`, `d3-color@3.1.1`, `d3-dispatch@3.0.2`,
+`d3-drag@3.0.1`, `d3-ease@3.0.2`, `d3-interpolate@3.0.2`, `d3-selection@3.0.1`,
+`d3-timer@3.0.2`, `d3-transition@3.0.2`, and `d3-zoom@3.0.1`. Their MIT, ISC,
+and BSD-3-Clause license texts are preserved in
+`THIRD_PARTY_LICENSES/REACT-FLOW-LICENSES.txt`. The resolved `@types/d3-*`
+packages and their MIT notices are also recorded there; they are build-time type
+definitions and are not included in the desktop JavaScript bundle.
+
+The AIP workflow editor adapts the following Langflow React source at commit
+`2a5a4360e4192a658f0a53fdc48f6d0f0acbe4ea`:
+
+- `src/frontend/src/pages/FlowPage/components/ConnectionLineComponent/index.tsx`
+  — adapted the SVG connection path and endpoint marker; removed Langflow store
+  and datatype-color dependencies and uses AIP's `--color-focus` token.
+- `src/frontend/src/types/flow/index.ts` — adapted the React Flow node, edge,
+  position, and handle shape into AIP's restricted `aip.workflow.graph/v1`
+  schema; Langflow API fields and node types are not included.
+
+Copyright (c) 2024 Langflow. The full MIT license is in
+`THIRD_PARTY_LICENSES/LANGFLOW-MIT.txt`.

@@ -1100,7 +1100,7 @@ impl ChatCoordinator {
     }
 
     #[cfg(test)]
-    fn new_for_test(
+    pub(crate) fn new_for_test(
         database: Database,
         runtime: RuntimeController,
         safe_mode: Arc<AtomicBool>,

@@ -803,6 +803,55 @@ export type WorkflowCheckpointEvent = {
   run?: WorkflowRun;
   errorCode?: string;
 };
+export type WorkflowGraphNodeType =
+  "model" | "branch" | "agent" | "retrieve" | "tool" | "output";
+export type WorkflowGraphNodeData =
+  | Record<string, never>
+  | { condition: string }
+  | { prompt: string }
+  | { query: string }
+  | { sessionId: string; toolId: string; input: ToolActionInput }
+  | { label: string };
+export type WorkflowGraphNode = {
+  id: string;
+  type: WorkflowGraphNodeType;
+  position: AgentPosition;
+  data: WorkflowGraphNodeData;
+};
+export type WorkflowGraphEdge = {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: "true" | "false" | null;
+  targetHandle?: null;
+};
+export type WorkflowGraphV1 = {
+  schemaVersion: "aip.workflow.graph/v1";
+  name: string;
+  nodes: WorkflowGraphNode[];
+  edges: WorkflowGraphEdge[];
+};
+export type WorkflowGraphValidationError = {
+  code: string;
+  nodeId?: string;
+  edgeId?: string;
+};
+export type WorkflowGraphValidation = {
+  valid: boolean;
+  executable: boolean;
+  errors: WorkflowGraphValidationError[];
+};
+export type WorkflowGraphValidationRequest = {
+  agentId: string;
+  graph: WorkflowGraphV1;
+  temporaryChat: boolean;
+};
+export type WorkflowGraphStartRequest = {
+  agentId: string;
+  idempotencyKey: string;
+  graph: WorkflowGraphV1;
+  temporaryChat: boolean;
+};
 export type ToolAuditRecord = {
   id: string;
   actionId: string | null;
@@ -3317,6 +3366,448 @@ export function parseToolAction(value: unknown): ToolAction | null {
     cognitiveNumber(candidate.updatedAt)
     ? (candidate as unknown as ToolAction)
     : null;
+}
+
+const workflowGraphNodeTypes = new Set<WorkflowGraphNodeType>([
+  "model",
+  "branch",
+  "agent",
+  "retrieve",
+  "tool",
+  "output",
+]);
+
+function workflowGraphRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function workflowGraphHasKeys(
+  value: Record<string, unknown>,
+  required: readonly string[],
+  optional: readonly string[] = [],
+): boolean {
+  const allowed = new Set([...required, ...optional]);
+  return (
+    required.every((key) => Object.hasOwn(value, key)) &&
+    Object.keys(value).every((key) => allowed.has(key))
+  );
+}
+
+function workflowGraphIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9:_-]{0,63}$/.test(value)
+  );
+}
+
+function workflowGraphToolIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/.test(value)
+  );
+}
+
+function workflowGraphText(value: unknown, maximum: number): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length > 0 &&
+    value.length <= maximum &&
+    !Array.from(value).some((character) => {
+      const code = character.charCodeAt(0);
+      return code < 32 || code === 127;
+    })
+  );
+}
+
+function workflowGraphToolInputIsValid(
+  value: unknown,
+): value is ToolActionInput {
+  if (!workflowGraphRecord(value) || typeof value.kind !== "string")
+    return false;
+  const requiredKeys: Record<string, readonly string[]> = {
+    workspaceInspect: ["kind", "relativePaths"],
+    workspaceOrganize: ["kind", "moves"],
+    calendarList: ["kind", "date"],
+    calendarCreate: ["kind", "title", "date", "start", "end"],
+    messagingPreview: ["kind", "recipient", "body"],
+    messagingSend: ["kind", "recipient", "body"],
+  };
+  const keys = requiredKeys[value.kind];
+  if (keys === undefined || !workflowGraphHasKeys(value, keys)) return false;
+  if (
+    value.kind === "workspaceInspect" &&
+    (!Array.isArray(value.relativePaths) || value.relativePaths.length === 0)
+  ) {
+    return false;
+  }
+  if (
+    value.kind === "workspaceOrganize" &&
+    Array.isArray(value.moves) &&
+    !value.moves.every(
+      (move) =>
+        workflowGraphRecord(move) &&
+        workflowGraphHasKeys(move, ["from", "to"], ["sourceIdentity"]),
+    )
+  ) {
+    return false;
+  }
+  return parseToolActionInput(value) !== null;
+}
+
+function workflowGraphToolInputMatchesId(
+  toolId: string,
+  input: ToolActionInput,
+): boolean {
+  switch (toolId) {
+    case "workspace.inspect_scope":
+    case "workspace.inspect_local":
+      return input.kind === "workspaceInspect";
+    case "workspace.organize_files":
+    case "workspace.organize_local":
+      return input.kind === "workspaceOrganize";
+    case "calendar.list_events":
+      return input.kind === "calendarList";
+    case "calendar.create_event":
+      return input.kind === "calendarCreate";
+    case "messaging.preview_message":
+      return input.kind === "messagingPreview";
+    case "messaging.send_message":
+      return input.kind === "messagingSend";
+    default:
+      return false;
+  }
+}
+
+function workflowGraphNodeDataIsValid(
+  type: WorkflowGraphNodeType,
+  value: unknown,
+): boolean {
+  if (!workflowGraphRecord(value)) return false;
+  switch (type) {
+    case "model":
+      return workflowGraphHasKeys(value, []);
+    case "branch":
+      return (
+        workflowGraphHasKeys(value, ["condition"]) &&
+        workflowGraphText(value.condition, 512)
+      );
+    case "agent":
+      return (
+        workflowGraphHasKeys(value, ["prompt"]) &&
+        workflowGraphText(value.prompt, 4_000)
+      );
+    case "retrieve":
+      return (
+        workflowGraphHasKeys(value, ["query"]) &&
+        workflowGraphText(value.query, 256)
+      );
+    case "tool": {
+      if (
+        !workflowGraphHasKeys(value, ["sessionId", "toolId", "input"]) ||
+        !workflowGraphIdentifier(value.sessionId) ||
+        !workflowGraphToolIdentifier(value.toolId) ||
+        !workflowGraphToolInputIsValid(value.input) ||
+        !workflowGraphToolInputMatchesId(value.toolId, value.input)
+      ) {
+        return false;
+      }
+      try {
+        return JSON.stringify(value.input).length <= 8_192;
+      } catch {
+        return false;
+      }
+    }
+    case "output":
+      return (
+        workflowGraphHasKeys(value, ["label"]) &&
+        workflowGraphText(value.label, 100)
+      );
+  }
+}
+
+function workflowGraphNodeIsValid(value: unknown): value is WorkflowGraphNode {
+  if (
+    !workflowGraphRecord(value) ||
+    !workflowGraphHasKeys(value, ["id", "type", "position", "data"]) ||
+    !workflowGraphIdentifier(value.id) ||
+    typeof value.type !== "string" ||
+    !workflowGraphNodeTypes.has(value.type as WorkflowGraphNodeType) ||
+    !workflowGraphRecord(value.position) ||
+    !workflowGraphHasKeys(value.position, ["x", "y"]) ||
+    typeof value.position.x !== "number" ||
+    typeof value.position.y !== "number" ||
+    !Number.isFinite(value.position.x) ||
+    !Number.isFinite(value.position.y) ||
+    Math.abs(value.position.x) > 100_000 ||
+    Math.abs(value.position.y) > 100_000
+  ) {
+    return false;
+  }
+  return workflowGraphNodeDataIsValid(
+    value.type as WorkflowGraphNodeType,
+    value.data,
+  );
+}
+
+function workflowGraphEdgeIsValid(value: unknown): value is WorkflowGraphEdge {
+  if (
+    !workflowGraphRecord(value) ||
+    !workflowGraphHasKeys(
+      value,
+      ["id", "source", "target"],
+      ["sourceHandle", "targetHandle"],
+    ) ||
+    !workflowGraphIdentifier(value.id) ||
+    !workflowGraphIdentifier(value.source) ||
+    !workflowGraphIdentifier(value.target) ||
+    value.source === value.target
+  ) {
+    return false;
+  }
+  return (
+    (value.sourceHandle === undefined ||
+      value.sourceHandle === null ||
+      value.sourceHandle === "true" ||
+      value.sourceHandle === "false") &&
+    (value.targetHandle === undefined || value.targetHandle === null)
+  );
+}
+
+function workflowGraphHasPath(
+  start: string,
+  adjacency: Map<string, string[]>,
+): Set<string> {
+  const visited = new Set<string>();
+  const pending = [start];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (current === undefined || visited.has(current)) continue;
+    visited.add(current);
+    pending.push(...(adjacency.get(current) ?? []));
+  }
+  return visited;
+}
+
+function validateWorkflowGraphUnsafe(value: unknown): WorkflowGraphValidation {
+  const errors: WorkflowGraphValidationError[] = [];
+  if (
+    !workflowGraphRecord(value) ||
+    !workflowGraphHasKeys(value, ["schemaVersion", "name", "nodes", "edges"]) ||
+    value.schemaVersion !== "aip.workflow.graph/v1" ||
+    !workflowGraphText(value.name, 80) ||
+    !Array.isArray(value.nodes) ||
+    !Array.isArray(value.edges) ||
+    value.nodes.length < 3 ||
+    value.nodes.length > 10 ||
+    value.edges.length < 2 ||
+    value.edges.length > 18 ||
+    !value.nodes.every(workflowGraphNodeIsValid) ||
+    !value.edges.every(workflowGraphEdgeIsValid)
+  ) {
+    return {
+      valid: false,
+      executable: false,
+      errors: [{ code: "workflow_graph_invalid" }],
+    };
+  }
+
+  const encoded = JSON.stringify(value);
+  if (encoded.length > 32_768) {
+    return {
+      valid: false,
+      executable: false,
+      errors: [{ code: "workflow_graph_too_large" }],
+    };
+  }
+
+  const nodes = value.nodes as WorkflowGraphNode[];
+  const edges = value.edges as WorkflowGraphEdge[];
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  const nodeIds = new Set<string>();
+  for (const node of nodes) {
+    if (nodeIds.has(node.id)) {
+      errors.push({
+        code: "workflow_graph_duplicate_node_id",
+        nodeId: node.id,
+      });
+    }
+    nodeIds.add(node.id);
+  }
+  const edgeIds = new Set<string>();
+  const adjacency = new Map<string, string[]>();
+  const reverse = new Map<string, string[]>();
+  const incoming = new Map<string, WorkflowGraphEdge[]>();
+  const outgoing = new Map<string, WorkflowGraphEdge[]>();
+  for (const edge of edges) {
+    if (edgeIds.has(edge.id)) {
+      errors.push({
+        code: "workflow_graph_duplicate_edge_id",
+        edgeId: edge.id,
+      });
+    }
+    edgeIds.add(edge.id);
+    if (!nodeById.has(edge.source) || !nodeById.has(edge.target)) {
+      errors.push({ code: "workflow_graph_dangling_edge", edgeId: edge.id });
+      continue;
+    }
+    adjacency.set(edge.source, [
+      ...(adjacency.get(edge.source) ?? []),
+      edge.target,
+    ]);
+    reverse.set(edge.target, [
+      ...(reverse.get(edge.target) ?? []),
+      edge.source,
+    ]);
+    outgoing.set(edge.source, [...(outgoing.get(edge.source) ?? []), edge]);
+    incoming.set(edge.target, [...(incoming.get(edge.target) ?? []), edge]);
+    const sourceNode = nodeById.get(edge.source);
+    if (
+      (sourceNode?.type === "branch" &&
+        edge.sourceHandle !== "true" &&
+        edge.sourceHandle !== "false") ||
+      (sourceNode?.type !== "branch" &&
+        edge.sourceHandle !== undefined &&
+        edge.sourceHandle !== null)
+    ) {
+      errors.push({
+        code: "workflow_graph_edge_handle_invalid",
+        edgeId: edge.id,
+      });
+    }
+  }
+
+  const models = nodes.filter((node) => node.type === "model");
+  const outputs = nodes.filter((node) => node.type === "output");
+  if (models.length !== 1 || outputs.length !== 1) {
+    errors.push({ code: "workflow_graph_endpoints_invalid" });
+  }
+  const operations = nodes.filter(
+    (node) => node.type !== "model" && node.type !== "output",
+  );
+  if (operations.length < 1 || operations.length > 8) {
+    errors.push({ code: "workflow_graph_operation_count_invalid" });
+  }
+
+  const branchNodes = nodes.filter((node) => node.type === "branch");
+  for (const branch of branchNodes) {
+    const branchEdges = outgoing.get(branch.id) ?? [];
+    const handles = branchEdges.map((edge) => edge.sourceHandle);
+    if (
+      branchEdges.length !== 2 ||
+      handles.filter((handle) => handle === "true").length !== 1 ||
+      handles.filter((handle) => handle === "false").length !== 1 ||
+      (incoming.get(branch.id) ?? []).length !== 1
+    ) {
+      errors.push({
+        code: "workflow_graph_branch_edges_invalid",
+        nodeId: branch.id,
+      });
+    }
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, executable: false, errors };
+  }
+
+  const modelId = models[0]?.id;
+  const outputId = outputs[0]?.id;
+  if (modelId === undefined || outputId === undefined) {
+    return {
+      valid: false,
+      executable: false,
+      errors: [{ code: "workflow_graph_endpoints_invalid" }],
+    };
+  }
+
+  const colors = new Map<string, 0 | 1 | 2>();
+  let hasCycle = false;
+  const visit = (id: string) => {
+    const color = colors.get(id) ?? 0;
+    if (color === 1) {
+      hasCycle = true;
+      return;
+    }
+    if (color === 2) return;
+    colors.set(id, 1);
+    for (const next of adjacency.get(id) ?? []) visit(next);
+    colors.set(id, 2);
+  };
+  for (const node of nodes) visit(node.id);
+  if (hasCycle) {
+    return {
+      valid: false,
+      executable: false,
+      errors: [{ code: "workflow_graph_cycle" }],
+    };
+  }
+
+  const fromModel = workflowGraphHasPath(modelId, adjacency);
+  const toOutput = workflowGraphHasPath(outputId, reverse);
+  if (
+    nodes.some((node) => !fromModel.has(node.id) || !toOutput.has(node.id)) ||
+    (incoming.get(modelId) ?? []).length !== 0 ||
+    (outgoing.get(outputId) ?? []).length !== 0
+  ) {
+    return {
+      valid: false,
+      executable: false,
+      errors: [{ code: "workflow_graph_topology_invalid" }],
+    };
+  }
+
+  if (branchNodes.length > 0) {
+    return {
+      valid: true,
+      executable: false,
+      errors: branchNodes.map((node) => ({
+        code: "workflow_graph_branch_unsupported",
+        nodeId: node.id,
+      })),
+    };
+  }
+
+  const linear =
+    edges.length === nodes.length - 1 &&
+    nodes.every((node) => {
+      const inCount = (incoming.get(node.id) ?? []).length;
+      const outCount = (outgoing.get(node.id) ?? []).length;
+      if (node.id === modelId) return inCount === 0 && outCount === 1;
+      if (node.id === outputId) return inCount === 1 && outCount === 0;
+      return inCount === 1 && outCount === 1;
+    });
+  return linear
+    ? { valid: true, executable: true, errors: [] }
+    : {
+        valid: false,
+        executable: false,
+        errors: [{ code: "workflow_graph_topology_unsupported" }],
+      };
+}
+
+export function validateWorkflowGraph(value: unknown): WorkflowGraphValidation {
+  try {
+    return validateWorkflowGraphUnsafe(value);
+  } catch {
+    return {
+      valid: false,
+      executable: false,
+      errors: [{ code: "workflow_graph_invalid" }],
+    };
+  }
+}
+
+export function parseWorkflowGraph(value: unknown): WorkflowGraphV1 | null {
+  return validateWorkflowGraph(value).valid ? (value as WorkflowGraphV1) : null;
+}
+
+export function serializeWorkflowGraph(graph: WorkflowGraphV1): string {
+  if (!validateWorkflowGraph(graph).valid) {
+    throw new TypeError("workflow_graph_invalid");
+  }
+  return JSON.stringify(graph);
 }
 
 export function parseWorkflowCheckpointEvent(

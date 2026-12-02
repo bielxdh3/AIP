@@ -111,6 +111,10 @@ import type {
   ToolManifest,
   ToolPermission,
   ToolSession,
+  WorkflowCheckpointEvent,
+  WorkflowGraphValidation,
+  WorkflowGraphV1,
+  WorkflowLaunch,
   ProviderSnapshot,
   OllamaModel,
   PhaseOneEvent,
@@ -171,8 +175,10 @@ import {
   parseToolSessions,
   parseWorkspaceRoots,
   parseWorkspaceRoot,
+  parseWorkflowCheckpointEvent,
 } from "@aip/contracts";
 import AgentSprite from "./components/AgentSprite";
+import WorkflowEditor from "./WorkflowEditor";
 import {
   blockedSendCopy,
   canDraftConversationMessage,
@@ -616,7 +622,13 @@ function AgentButton({
 }
 
 export type DesktopWorkspace =
-  "chat" | "memories" | "state" | "appearance" | "resources" | "settings";
+  | "chat"
+  | "memories"
+  | "state"
+  | "appearance"
+  | "workflows"
+  | "resources"
+  | "settings";
 
 export function SidebarNavigation({
   agents,
@@ -665,6 +677,7 @@ export function SidebarNavigation({
                 ["memories", "Memórias"],
                 ["state", "Estado"],
                 ["appearance", "Aparência"],
+                ["workflows", "Fluxos"],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -6880,10 +6893,14 @@ export function ToolControls({
   agentId,
   temporaryChat,
   safeMode,
+  workflowPending,
+  onWorkflowActionComplete,
 }: {
   agentId: string;
   temporaryChat: boolean;
   safeMode: boolean;
+  workflowPending?: WorkflowToolCheckpoint;
+  onWorkflowActionComplete?: (actionId: string) => void | Promise<void>;
 }) {
   const [catalog, setCatalog] = useState<ToolManifest[]>([]);
   const [roots, setRoots] = useState<WorkspaceRoot[]>([]);
@@ -6980,8 +6997,16 @@ export function ToolControls({
     setAllowExecute(true);
   }, [selectedManifest, selectedRootId]);
 
+  useEffect(() => {
+    if (!workflowPending) return;
+    setSelectedSessionId(workflowPending.sessionId);
+    setSelectedToolId(workflowPending.toolId);
+    setAction(null);
+    setError(null);
+  }, [workflowPending]);
+
   async function addRoot() {
-    if (blocked || !rootPath.trim()) return;
+    if (blocked || workflowPending || !rootPath.trim()) return;
     setBusy(true);
     setError(null);
     try {
@@ -7004,7 +7029,7 @@ export function ToolControls({
   }
 
   async function disableRoot(rootId: string) {
-    if (blocked) return;
+    if (blocked || workflowPending) return;
     setBusy(true);
     setError(null);
     try {
@@ -7026,6 +7051,7 @@ export function ToolControls({
   }
 
   function buildInput(): ToolActionInput | null {
+    if (workflowPending) return workflowPending.input as ToolActionInput;
     switch (selectedToolId) {
       case "workspace.inspect_scope":
       case "workspace.inspect_local":
@@ -7062,7 +7088,8 @@ export function ToolControls({
   }
 
   async function createSession() {
-    if (!selectedManifest || temporaryChat || safeMode) return;
+    if (!selectedManifest || temporaryChat || safeMode || workflowPending)
+      return;
     if (selectedManifest.scopeKind === "workspace_root" && !selectedRootId) {
       setError("Configure uma raiz local ativa antes de criar a sessão.");
       return;
@@ -7117,6 +7144,16 @@ export function ToolControls({
       return;
     }
     if (temporaryChat || safeMode) return;
+    if (
+      workflowPending &&
+      (selectedSession.id !== workflowPending.sessionId ||
+        selectedManifest.toolId !== workflowPending.toolId)
+    ) {
+      setError(
+        "A sessão e a ferramenta do checkpoint não correspondem à prévia.",
+      );
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -7127,7 +7164,9 @@ export function ToolControls({
           toolId: selectedManifest.toolId,
           input,
           dryRun,
-          idempotencyKey: `tool-action-${crypto.randomUUID()}`,
+          idempotencyKey: workflowPending
+            ? `wf:${workflowPending.runId}:${workflowPending.stepId}`
+            : `tool-action-${crypto.randomUUID()}`,
           temporaryChat: false,
         }),
         parseToolAction,
@@ -7152,6 +7191,14 @@ export function ToolControls({
       );
       setAction(next);
       await loadData();
+      if (
+        workflowPending &&
+        ((command === "execute_tool_action" &&
+          (next.status === "executed" || next.status === "dry_run")) ||
+          (command === "approve_tool_action" && next.status === "rejected"))
+      ) {
+        await onWorkflowActionComplete?.(next.id);
+      }
     } catch (actionError: unknown) {
       setError(toolErrorMessage(actionError));
     } finally {
@@ -7199,6 +7246,12 @@ export function ToolControls({
         host somente após prévia, aprovação e segunda confirmação; calendário e
         mensagens continuam mocks provider-neutral.
       </p>
+      {workflowPending ? (
+        <p role="status">
+          Checkpoint do fluxo: revise a entrada; o AIP fixou a sessão e a
+          ferramenta.
+        </p>
+      ) : null}
       {temporaryChat ? (
         <p role="alert">Conversa temporária: ferramentas bloqueadas.</p>
       ) : null}
@@ -7216,12 +7269,14 @@ export function ToolControls({
           value={rootPath}
           onChange={(event) => setRootPath(event.target.value)}
           placeholder="Caminho local escolhido pelo Owner"
-          disabled={busy || blocked}
+          disabled={busy || blocked || workflowPending !== undefined}
         />
         <button
           type="button"
           onClick={() => void addRoot()}
-          disabled={busy || blocked || !rootPath.trim()}
+          disabled={
+            busy || blocked || workflowPending !== undefined || !rootPath.trim()
+          }
         >
           Adicionar raiz
         </button>
@@ -7232,7 +7287,12 @@ export function ToolControls({
               <button
                 type="button"
                 onClick={() => void disableRoot(root.id)}
-                disabled={busy || blocked || !root.enabled}
+                disabled={
+                  busy ||
+                  blocked ||
+                  workflowPending !== undefined ||
+                  !root.enabled
+                }
               >
                 Desativar
               </button>
@@ -7268,7 +7328,7 @@ export function ToolControls({
           ))}
         </ul>
       </section>
-      <fieldset disabled={busy || blocked}>
+      <fieldset disabled={busy || blocked || workflowPending !== undefined}>
         <legend>Sessão com escopo explícito</legend>
         <label>
           Ferramenta
@@ -7358,7 +7418,7 @@ export function ToolControls({
             setSelectedSessionId(event.target.value);
             setAction(null);
           }}
-          disabled={busy}
+          disabled={busy || workflowPending !== undefined}
         >
           <option value="">Nenhuma sessão</option>
           {sessions.map((session) => (
@@ -7384,7 +7444,12 @@ export function ToolControls({
       ) : null}
       <button
         type="button"
-        disabled={busy || blocked || selectedSession?.status !== "active"}
+        disabled={
+          busy ||
+          blocked ||
+          workflowPending !== undefined ||
+          selectedSession?.status !== "active"
+        }
         onClick={() => void cancelSession()}
       >
         Cancelar sessão
@@ -7393,102 +7458,109 @@ export function ToolControls({
         disabled={busy || blocked || selectedSession?.status !== "active"}
       >
         <legend>Prévia da ação</legend>
-        {selectedToolId === "workspace.inspect_scope" ||
-        selectedToolId === "workspace.inspect_local" ? (
-          <label>
-            Entradas relativas, separadas por vírgula
-            <input
-              value={relativePaths}
-              onChange={(event) => setRelativePaths(event.target.value)}
-            />
-          </label>
+        {workflowPending ? (
+          <pre aria-label="Entrada da ferramenta no checkpoint">
+            {JSON.stringify(workflowPending.input, null, 2)}
+          </pre>
         ) : null}
-        {selectedToolId === "workspace.organize_files" ||
-        selectedToolId === "workspace.organize_local" ? (
-          <>
+        <div hidden={workflowPending !== undefined}>
+          {selectedToolId === "workspace.inspect_scope" ||
+          selectedToolId === "workspace.inspect_local" ? (
             <label>
-              Origem relativa
+              Entradas relativas, separadas por vírgula
               <input
-                value={moveFrom}
-                onChange={(event) => setMoveFrom(event.target.value)}
+                value={relativePaths}
+                onChange={(event) => setRelativePaths(event.target.value)}
               />
             </label>
-            <label>
-              Destino relativo
-              <input
-                value={moveTo}
-                onChange={(event) => setMoveTo(event.target.value)}
-              />
-            </label>
-          </>
-        ) : null}
-        {selectedToolId.startsWith("calendar.") ? (
-          <>
-            {selectedToolId === "calendar.create_event" ? (
+          ) : null}
+          {selectedToolId === "workspace.organize_files" ||
+          selectedToolId === "workspace.organize_local" ? (
+            <>
               <label>
-                Título
+                Origem relativa
                 <input
-                  value={calendarTitle}
-                  onChange={(event) => setCalendarTitle(event.target.value)}
+                  value={moveFrom}
+                  onChange={(event) => setMoveFrom(event.target.value)}
                 />
               </label>
-            ) : null}
-            <label>
-              Data fixture
-              <input
-                type="date"
-                value={calendarDate}
-                onChange={(event) => setCalendarDate(event.target.value)}
-              />
-            </label>
-            {selectedToolId === "calendar.create_event" ? (
-              <>
+              <label>
+                Destino relativo
+                <input
+                  value={moveTo}
+                  onChange={(event) => setMoveTo(event.target.value)}
+                />
+              </label>
+            </>
+          ) : null}
+          {selectedToolId.startsWith("calendar.") ? (
+            <>
+              {selectedToolId === "calendar.create_event" ? (
                 <label>
-                  Início
+                  Título
                   <input
-                    type="time"
-                    value={calendarStart}
-                    onChange={(event) => setCalendarStart(event.target.value)}
+                    value={calendarTitle}
+                    onChange={(event) => setCalendarTitle(event.target.value)}
                   />
                 </label>
-                <label>
-                  Fim
-                  <input
-                    type="time"
-                    value={calendarEnd}
-                    onChange={(event) => setCalendarEnd(event.target.value)}
-                  />
-                </label>
-              </>
-            ) : null}
-          </>
-        ) : null}
-        {selectedToolId.startsWith("messaging.") ? (
-          <>
-            <label>
-              Destinatário fixture
-              <input
-                value={recipient}
-                onChange={(event) => setRecipient(event.target.value)}
-              />
-            </label>
-            <label>
-              Corpo da mensagem
-              <textarea
-                value={messageBody}
-                onChange={(event) => setMessageBody(event.target.value)}
-              />
-            </label>
-          </>
-        ) : null}
-        <label>
-          <input
-            type="checkbox"
-            checked={dryRun}
-            onChange={(event) => setDryRun(event.target.checked)}
-          />{" "}
-          Executar como dry-run
-        </label>
+              ) : null}
+              <label>
+                Data fixture
+                <input
+                  type="date"
+                  value={calendarDate}
+                  onChange={(event) => setCalendarDate(event.target.value)}
+                />
+              </label>
+              {selectedToolId === "calendar.create_event" ? (
+                <>
+                  <label>
+                    Início
+                    <input
+                      type="time"
+                      value={calendarStart}
+                      onChange={(event) => setCalendarStart(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    Fim
+                    <input
+                      type="time"
+                      value={calendarEnd}
+                      onChange={(event) => setCalendarEnd(event.target.value)}
+                    />
+                  </label>
+                </>
+              ) : null}
+            </>
+          ) : null}
+          {selectedToolId.startsWith("messaging.") ? (
+            <>
+              <label>
+                Destinatário fixture
+                <input
+                  value={recipient}
+                  onChange={(event) => setRecipient(event.target.value)}
+                />
+              </label>
+              <label>
+                Corpo da mensagem
+                <textarea
+                  value={messageBody}
+                  onChange={(event) => setMessageBody(event.target.value)}
+                />
+              </label>
+            </>
+          ) : null}
+          <label>
+            <input
+              type="checkbox"
+              checked={dryRun}
+              onChange={(event) => setDryRun(event.target.checked)}
+            />{" "}
+            Executar como dry-run
+          </label>
+        </div>
         <button type="button" onClick={() => void previewAction()}>
           Gerar prévia limitada
         </button>
@@ -12037,6 +12109,241 @@ export function LocalCapabilitiesSurface({
   );
 }
 
+type WorkflowToolCheckpoint = {
+  runId: string;
+  stepId: string;
+  sessionId: string;
+  toolId: string;
+  input: Record<string, unknown>;
+};
+
+export function WorkflowWorkspace({
+  agentId,
+  safeMode,
+  temporaryChat,
+}: {
+  agentId: string;
+  safeMode: boolean;
+  temporaryChat: boolean;
+}) {
+  const { phase } = usePhaseOne(agentId, temporaryChat);
+  const [notice, setNotice] = useState(
+    "Os fluxos ficam nesta tela até serem executados.",
+  );
+  const [workflowEvent, setWorkflowEvent] =
+    useState<WorkflowCheckpointEvent | null>(null);
+  const [workflowTool, setWorkflowTool] =
+    useState<WorkflowToolCheckpoint | null>(null);
+  const retrievalResumes = useRef(new Set<string>());
+
+  useEffect(() => {
+    const registration = createListenerRegistration();
+    void listen<unknown>("workflow-checkpoint", (event) => {
+      const parsed = parseWorkflowCheckpointEvent(event.payload);
+      if (
+        parsed === null ||
+        parsed.agentId !== agentId ||
+        parsed.temporaryChat !== temporaryChat
+      ) {
+        return;
+      }
+      setWorkflowEvent(parsed);
+      const checkpoint = parsed.checkpoint;
+      const pendingStep = checkpoint?.pendingStep;
+      if (checkpoint && checkpoint.expiresAtMs <= Date.now()) {
+        setWorkflowTool(null);
+        setNotice("O checkpoint expirado não foi retomado.");
+        return;
+      }
+      if (
+        parsed.status === "awaiting_approval" &&
+        pendingStep?.kind === "tool" &&
+        pendingStep.input !== null &&
+        typeof pendingStep.input === "object"
+      ) {
+        const input = pendingStep.input as Record<string, unknown>;
+        if (
+          typeof input.sessionId === "string" &&
+          typeof input.toolId === "string" &&
+          input.input !== null &&
+          typeof input.input === "object" &&
+          !Array.isArray(input.input)
+        ) {
+          setWorkflowTool({
+            runId: parsed.runId,
+            stepId: pendingStep.id,
+            sessionId: input.sessionId,
+            toolId: input.toolId,
+            input: input.input as Record<string, unknown>,
+          });
+          setNotice(
+            "A ferramenta aguarda prévia e as ações explícitas do Owner.",
+          );
+          return;
+        }
+      }
+      setWorkflowTool(null);
+      if (
+        parsed.status === "awaiting_rust" &&
+        pendingStep?.kind === "retrieve" &&
+        checkpoint !== undefined
+      ) {
+        const resumeKey = `${parsed.runId}:${pendingStep.id}:${checkpoint.cursor}`;
+        if (retrievalResumes.current.has(resumeKey)) return;
+        retrievalResumes.current.add(resumeKey);
+        setNotice("A busca local está sendo validada pelo AIP.");
+        void invoke<WorkflowLaunch>("resume_supervised_workflow", {
+          request: {
+            agentId,
+            runId: parsed.runId,
+            temporaryChat,
+            checkpoint,
+          },
+        })
+          .then(() =>
+            setNotice("A busca foi concluída pelo runtime supervisionado."),
+          )
+          .catch(() =>
+            setNotice("O AIP não conseguiu retomar a busca supervisionada."),
+          );
+        return;
+      }
+      if (parsed.status === "completed") {
+        setNotice(
+          "O fluxo foi concluído. Revise a saída não confiável abaixo.",
+        );
+      } else if (parsed.errorCode) {
+        setNotice(`O fluxo terminou com erro: ${parsed.errorCode}`);
+      } else {
+        setNotice(`Estado do fluxo: ${parsed.status}.`);
+      }
+    }).then(registration.register);
+    return registration.dispose;
+  }, [agentId, temporaryChat]);
+
+  async function startWorkflow(graph: WorkflowGraphV1) {
+    setNotice("Validando o fluxo no AIP.");
+    setWorkflowEvent(null);
+    setWorkflowTool(null);
+    try {
+      const request = { agentId, graph, temporaryChat };
+      const validation = await invoke<WorkflowGraphValidation>(
+        "validate_supervised_workflow_graph",
+        { request },
+      );
+      if (
+        validation === null ||
+        typeof validation.valid !== "boolean" ||
+        typeof validation.executable !== "boolean" ||
+        !Array.isArray(validation.errors)
+      ) {
+        setNotice(
+          "O AIP retornou uma validação inválida; o fluxo não foi iniciado.",
+        );
+        return;
+      }
+      if (!validation.valid || !validation.executable) {
+        const codes = validation.errors.map((item) => item.code).join(", ");
+        setNotice(
+          `A validação do AIP bloqueou o início${codes ? `: ${codes}` : "."}`,
+        );
+        return;
+      }
+      const launch = await invoke<WorkflowLaunch>(
+        "start_supervised_workflow_graph",
+        {
+          request: {
+            agentId,
+            idempotencyKey: `workflow-graph-${crypto.randomUUID()}`,
+            graph,
+            temporaryChat,
+          },
+        },
+      );
+      setNotice(`Fluxo ${launch.runId} iniciado pelo runtime supervisionado.`);
+    } catch (error: unknown) {
+      const code = error instanceof Error ? error.message : String(error);
+      setNotice(`O fluxo não foi iniciado: ${code}`);
+    }
+  }
+
+  async function resumeWorkflowTool(actionId: string) {
+    if (!workflowTool) return;
+    setNotice("Retomando o fluxo após a ação autorizada do Owner.");
+    try {
+      await invoke<WorkflowLaunch>("resume_supervised_workflow", {
+        request: {
+          agentId,
+          runId: workflowTool.runId,
+          temporaryChat,
+          actionId,
+        },
+      });
+      setWorkflowTool(null);
+    } catch (error: unknown) {
+      const code = error instanceof Error ? error.message : String(error);
+      setNotice(`O AIP não conseguiu retomar o fluxo: ${code}`);
+    }
+  }
+
+  const results =
+    workflowEvent?.run?.checkpoint?.results ??
+    workflowEvent?.checkpoint?.results ??
+    [];
+
+  return (
+    <section className="workspace-panel workflow-workspace">
+      <header className="workspace-heading">
+        <div>
+          <p className="eyebrow">Execução supervisionada</p>
+          <h1>Fluxos</h1>
+          <span>
+            Edite e valide um fluxo aprovado para{" "}
+            {phase?.agent.name ?? "este agente"}.
+          </span>
+        </div>
+      </header>
+      <WorkflowEditor
+        agentId={agentId}
+        selectedModel={phase?.selectedModelRef ?? null}
+        temporaryChat={temporaryChat}
+        safeMode={safeMode}
+        onStart={startWorkflow}
+      />
+      <p
+        className="workflow-workspace__status"
+        role="status"
+        aria-live="polite"
+      >
+        {notice}
+      </p>
+      {results.length > 0 ? (
+        <section className="settings-card" aria-label="Resultados do fluxo">
+          <h2>Resultados do fluxo</h2>
+          <p>Conteúdo não confiável do runtime; exibido como texto.</p>
+          <pre>{JSON.stringify(results, null, 2)}</pre>
+        </section>
+      ) : null}
+      {workflowTool ? (
+        <section
+          className="settings-card"
+          aria-label="Checkpoint de ferramenta do fluxo"
+        >
+          <h2>Aprovação de ferramenta</h2>
+          <p>Revise a prévia e confirme cada ação explicitamente como Owner.</p>
+          <ToolControls
+            agentId={agentId}
+            temporaryChat={temporaryChat}
+            safeMode={safeMode}
+            workflowPending={workflowTool}
+            onWorkflowActionComplete={resumeWorkflowTool}
+          />
+        </section>
+      ) : null}
+    </section>
+  );
+}
+
 function App() {
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
   const [activeAgentId, setActiveAgentId] = useState<string | null>(null);
@@ -12363,6 +12670,12 @@ function App() {
               temporaryChat={temporaryChat}
             />
           </section>
+        ) : workspace === "workflows" ? (
+          <WorkflowWorkspace
+            agentId={activeAgentId}
+            safeMode={snapshot?.safeMode ?? true}
+            temporaryChat={temporaryChat}
+          />
         ) : workspace === "memories" ? (
           <section className="workspace-panel">
             <MemoryWorkspace agentId={activeAgentId} />
