@@ -1438,6 +1438,7 @@ fn cancel_supervised_workflow(
         (
             run.steps.clone(),
             run.checkpoint
+                .clone()
                 .unwrap_or_else(|| initial_workflow_checkpoint(&run)),
             run.expires_at,
         )
