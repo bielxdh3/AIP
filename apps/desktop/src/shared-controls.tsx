@@ -1,4 +1,5 @@
 import {
+  isValidElement,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -48,6 +49,7 @@ const VIEWPORT_PADDING = 8;
 const MENU_GAP = 4;
 const MIN_MENU_HEIGHT = 96;
 const MIN_VISIBLE_MENU_HEIGHT = 40;
+const TYPEAHEAD_RESET_MS = 500;
 
 export function naturalMenuHeight(
   element: HTMLElement,
@@ -77,6 +79,17 @@ function lastEnabledIndex(options: readonly AipSelectOption[]): number {
     if (!options[index]?.disabled) return index;
   }
   return -1;
+}
+
+function optionText(label: ReactNode): string {
+  if (typeof label === "string" || typeof label === "number") {
+    return String(label);
+  }
+  if (Array.isArray(label)) return label.map(optionText).join("");
+  if (isValidElement<{ children?: ReactNode }>(label)) {
+    return optionText(label.props.children);
+  }
+  return "";
 }
 
 function selectedIndex(
@@ -131,6 +144,8 @@ export function AipSelect({
     placement: "below",
     ready: false,
   });
+  const typeaheadRef = useRef("");
+  const typeaheadTimeoutRef = useRef<number | undefined>(undefined);
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;
@@ -218,6 +233,15 @@ export function AipSelect({
     if (!open) setPosition((current) => ({ ...current, ready: false }));
   }, [open]);
 
+  useEffect(
+    () => () => {
+      if (typeaheadTimeoutRef.current !== undefined) {
+        window.clearTimeout(typeaheadTimeoutRef.current);
+      }
+    },
+    [],
+  );
+
   const close = useCallback(() => {
     setOpen(false);
     triggerRef.current?.focus();
@@ -237,13 +261,83 @@ export function AipSelect({
     setActiveIndex((current) => nextEnabledIndex(options, current, direction));
   }
 
+  function searchByCharacter(key: string) {
+    const character = key.toLocaleLowerCase();
+    const currentBuffer = typeaheadRef.current;
+    const repeatedCharacter =
+      currentBuffer !== "" &&
+      Array.from(currentBuffer).every((part) => part === character);
+    const query = repeatedCharacter
+      ? character
+      : `${currentBuffer}${character}`;
+    const currentIndex = open ? activeIndex : selectedIndex(options, value);
+    const currentText = optionText(options[currentIndex]?.label)
+      .trimStart()
+      .toLocaleLowerCase();
+
+    function findMatch(search: string, startIndex: number): number {
+      for (let offset = 1; offset <= options.length; offset += 1) {
+        const index = (startIndex + offset + options.length) % options.length;
+        const option = options[index];
+        const text = optionText(option?.label).trimStart().toLocaleLowerCase();
+        if (!option?.disabled && text.startsWith(search)) return index;
+      }
+      return -1;
+    }
+
+    let nextIndex = repeatedCharacter
+      ? findMatch(character, currentIndex)
+      : currentBuffer !== "" && currentText.startsWith(query)
+        ? currentIndex
+        : findMatch(query, -1);
+    let nextBuffer = query;
+    if (nextIndex === -1 && query !== character) {
+      nextIndex = findMatch(character, -1);
+      nextBuffer = character;
+    }
+
+    if (typeaheadTimeoutRef.current !== undefined) {
+      window.clearTimeout(typeaheadTimeoutRef.current);
+    }
+    if (nextIndex === -1) {
+      typeaheadRef.current = "";
+      typeaheadTimeoutRef.current = undefined;
+      return;
+    }
+
+    typeaheadRef.current = nextBuffer;
+    typeaheadTimeoutRef.current = window.setTimeout(() => {
+      typeaheadRef.current = "";
+      typeaheadTimeoutRef.current = undefined;
+    }, TYPEAHEAD_RESET_MS);
+    setActiveIndex(nextIndex);
+    setOpen(true);
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
     const key = event.key;
+    if (
+      key.length === 1 &&
+      key !== " " &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    ) {
+      event.preventDefault();
+      searchByCharacter(key);
+      return;
+    }
     if (!open) {
       if (!["ArrowDown", "ArrowUp", "Home", "End", "Enter", " "].includes(key))
         return;
       event.preventDefault();
-      setActiveIndex(selectedIndex(options, value));
+      setActiveIndex(
+        key === "Home" || key === "ArrowUp"
+          ? firstEnabledIndex(options)
+          : key === "End"
+            ? lastEnabledIndex(options)
+            : selectedIndex(options, value),
+      );
       setOpen(true);
       return;
     }
@@ -258,6 +352,13 @@ export function AipSelect({
     } else if (key === "Enter" || key === " ") {
       event.preventDefault();
       choose(activeIndex);
+    } else if (key === "Tab") {
+      const activeOption = options[activeIndex];
+      if (activeOption === undefined || activeOption.disabled) {
+        close();
+      } else {
+        choose(activeIndex);
+      }
     } else if (key === "Escape") {
       event.preventDefault();
       close();
@@ -268,6 +369,15 @@ export function AipSelect({
     activeIndex >= 0 && options[activeIndex] !== undefined
       ? optionId(selectId, options[activeIndex]!.value)
       : undefined;
+
+  useLayoutEffect(() => {
+    if (!open || activeOptionId === undefined) return;
+    const activeOption = document.getElementById(activeOptionId);
+    if (typeof activeOption?.scrollIntoView === "function") {
+      activeOption.scrollIntoView({ block: "nearest" });
+    }
+  }, [activeOptionId, open]);
+
   const selected = options.find((option) => option.value === value);
   const selectedLabel = selected?.label ?? value;
 
@@ -321,6 +431,7 @@ export function AipSelect({
         id={`${selectId}-trigger`}
         ref={triggerRef}
         type="button"
+        role="combobox"
         className="aip-select-trigger"
         aria-haspopup="listbox"
         aria-controls={listboxId}

@@ -18,6 +18,51 @@ const manyOptions: readonly AipSelectOption[] = Array.from(
   }),
 );
 
+const tabWithoutEnabledOptionCases: {
+  name: string;
+  options: readonly AipSelectOption[];
+}[] = [
+  { name: "empty options", options: [] },
+  {
+    name: "only disabled options",
+    options: [{ value: "disabled", label: "Disabled", disabled: true }],
+  },
+];
+
+function accessibleName(element: HTMLElement): string {
+  const labelledBy = element.getAttribute("aria-labelledby");
+  if (labelledBy !== null) {
+    return labelledBy
+      .split(/\s+/)
+      .map((id) => document.getElementById(id)?.textContent?.trim() ?? "")
+      .filter(Boolean)
+      .join(" ");
+  }
+  return (
+    element.getAttribute("aria-label") ?? element.textContent?.trim() ?? ""
+  );
+}
+
+function getByRole(root: ParentNode, role: string, name?: string): HTMLElement {
+  const match = Array.from(
+    root.querySelectorAll<HTMLElement>(`[role="${role}"]`),
+  ).find((element) => name === undefined || accessibleName(element) === name);
+  if (match === undefined) {
+    throw new Error(`Unable to find role="${role}" with name "${name}"`);
+  }
+  return match;
+}
+
+function getByLabel(root: ParentNode, name: string): HTMLElement {
+  const match = Array.from(
+    root.querySelectorAll<HTMLElement>("[aria-labelledby], [aria-label]"),
+  ).find((element) => accessibleName(element) === name);
+  if (match === undefined) {
+    throw new Error(`Unable to find control with accessible name "${name}"`);
+  }
+  return match;
+}
+
 describe("AipSelect", () => {
   let root: Root | undefined;
   let container: HTMLDivElement | undefined;
@@ -70,10 +115,14 @@ describe("AipSelect", () => {
     return element;
   }
 
-  function press(key: string) {
-    trigger().dispatchEvent(
-      new KeyboardEvent("keydown", { key, bubbles: true }),
-    );
+  function press(key: string): KeyboardEvent {
+    const event = new KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+    });
+    trigger().dispatchEvent(event);
+    return event;
   }
 
   it("exposes stable listbox semantics and keyboard selection", async () => {
@@ -126,6 +175,211 @@ describe("AipSelect", () => {
     ).toEqual(optionIds);
     await act(async () => press("Escape"));
     expect(button.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("exposes a labeled select-only combobox to assistive technology", () => {
+    render();
+    const combobox = getByRole(container!, "combobox", "Idioma");
+
+    expect(combobox.getAttribute("aria-expanded")).toBe("false");
+    expect(combobox.getAttribute("aria-controls")).toBe("language-listbox");
+    expect(combobox.getAttribute("aria-haspopup")).toBe("listbox");
+  });
+
+  it("opens at the first and last option with Home and End", async () => {
+    const onChange = render();
+    const combobox = getByRole(container!, "combobox", "Idioma");
+    combobox.focus();
+
+    await act(async () => press("Home"));
+    expect(combobox.getAttribute("aria-activedescendant")).toBe(
+      "language-option-alpha",
+    );
+    expect(document.activeElement).toBe(combobox);
+
+    await act(async () => press("Escape"));
+    await act(async () => press("End"));
+    expect(combobox.getAttribute("aria-activedescendant")).toBe(
+      "language-option-charlie",
+    );
+    expect(document.activeElement).toBe(combobox);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("opens at the first option with ArrowUp", async () => {
+    render();
+    const combobox = getByRole(container!, "combobox", "Idioma");
+    combobox.focus();
+
+    await act(async () => press("ArrowUp"));
+
+    expect(combobox.getAttribute("aria-activedescendant")).toBe(
+      "language-option-alpha",
+    );
+    expect(document.activeElement).toBe(combobox);
+  });
+
+  it("commits the active option and closes on Tab without preventing focus navigation", async () => {
+    const onChange = render();
+    const combobox = getByRole(container!, "combobox", "Idioma");
+    combobox.focus();
+
+    await act(async () => press("Enter"));
+    await act(async () => press("ArrowDown"));
+    let tabEvent: KeyboardEvent | undefined;
+    await act(async () => {
+      tabEvent = press("Tab");
+    });
+
+    expect(onChange).toHaveBeenCalledWith("charlie");
+    expect(combobox.getAttribute("aria-expanded")).toBe("false");
+    expect(tabEvent?.defaultPrevented).toBe(false);
+  });
+
+  it.each(tabWithoutEnabledOptionCases)(
+    "closes on Tab with $name without preventing focus navigation",
+    async ({ options: selectOptions }) => {
+      const onChange = vi.fn();
+      render("bravo", onChange, selectOptions);
+      const combobox = getByRole(container!, "combobox", "Idioma");
+      combobox.focus();
+
+      await act(async () => press("Enter"));
+      expect(combobox.getAttribute("aria-expanded")).toBe("true");
+
+      let tabEvent: KeyboardEvent | undefined;
+      await act(async () => {
+        tabEvent = press("Tab");
+      });
+
+      expect(onChange).not.toHaveBeenCalled();
+      expect(combobox.getAttribute("aria-expanded")).toBe("false");
+      expect(tabEvent?.defaultPrevented).toBe(false);
+    },
+  );
+
+  it("scrolls the active descendant into view when the listbox opens", async () => {
+    const original = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "scrollIntoView",
+    );
+    const scrolled: HTMLElement[] = [];
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value: function (this: HTMLElement, options?: ScrollIntoViewOptions) {
+        if (options?.block === "nearest") scrolled.push(this);
+      },
+    });
+
+    try {
+      render();
+      const combobox = getByRole(container!, "combobox", "Idioma");
+      combobox.focus();
+      await act(async () => press("Enter"));
+      await act(async () => press("End"));
+
+      const activeOption = document.getElementById("language-option-charlie");
+      expect(activeOption).not.toBeNull();
+      expect(combobox.getAttribute("aria-activedescendant")).toBe(
+        activeOption?.id,
+      );
+      expect(scrolled).toContain(activeOption);
+    } finally {
+      if (original === undefined) {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      } else {
+        Object.defineProperty(
+          HTMLElement.prototype,
+          "scrollIntoView",
+          original,
+        );
+      }
+    }
+  });
+
+  it("moves accessible focus to a character-matched option without committing it", async () => {
+    const onChange = render();
+    const combobox = getByLabel(container!, "Idioma");
+    combobox.focus();
+
+    await act(async () => press("c"));
+
+    const listbox = getByRole(document.body, "listbox", "Idioma");
+    const option = getByRole(listbox, "option", "Charlie");
+    expect(combobox.getAttribute("aria-expanded")).toBe("true");
+    expect(combobox.getAttribute("aria-activedescendant")).toBe(option.id);
+    expect(document.activeElement).toBe(combobox);
+    expect(option.getAttribute("aria-selected")).toBe("false");
+    expect(combobox.textContent).toContain("Bravo");
+    expect(onChange).not.toHaveBeenCalled();
+
+    await act(async () => press("Enter"));
+    expect(onChange).toHaveBeenCalledWith("charlie");
+    expect(combobox.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(combobox);
+  });
+
+  it("matches text within fragment option labels", async () => {
+    const richOptions: readonly AipSelectOption[] = [
+      {
+        value: "alpha",
+        label: (
+          <>
+            Alpha <strong>One</strong>
+          </>
+        ),
+      },
+      { value: "bravo", label: "Bravo" },
+      { value: "charlie", label: "Charlie" },
+    ];
+    render("charlie", vi.fn(), richOptions);
+    const combobox = getByLabel(container!, "Idioma");
+    combobox.focus();
+
+    await act(async () => press("a"));
+
+    const listbox = getByRole(document.body, "listbox", "Idioma");
+    const option = getByRole(listbox, "option", "Alpha One");
+    expect(combobox.getAttribute("aria-activedescendant")).toBe(option.id);
+  });
+
+  it("keeps the active match when extending a typeahead prefix", async () => {
+    const matchingOptions: readonly AipSelectOption[] = [
+      { value: "charlie", label: "Charlie" },
+      { value: "check", label: "Check" },
+      { value: "bravo", label: "Bravo" },
+    ];
+    render("bravo", vi.fn(), matchingOptions);
+    const combobox = getByLabel(container!, "Idioma");
+    combobox.focus();
+
+    await act(async () => press("c"));
+    await act(async () => press("h"));
+
+    const listbox = getByRole(document.body, "listbox", "Idioma");
+    const option = getByRole(listbox, "option", "Charlie");
+    expect(combobox.getAttribute("aria-activedescendant")).toBe(option.id);
+  });
+
+  it("starts with the first match and cycles on repeated characters", async () => {
+    const matchingOptions: readonly AipSelectOption[] = [
+      { value: "alpha", label: "Alpha" },
+      { value: "alpine", label: "Alpine" },
+      { value: "bravo", label: "Bravo" },
+    ];
+    render("alpha", vi.fn(), matchingOptions);
+    const combobox = getByLabel(container!, "Idioma");
+    combobox.focus();
+
+    await act(async () => press("a"));
+    let listbox = getByRole(document.body, "listbox", "Idioma");
+    let option = getByRole(listbox, "option", "Alpha");
+    expect(combobox.getAttribute("aria-activedescendant")).toBe(option.id);
+
+    await act(async () => press("a"));
+    listbox = getByRole(document.body, "listbox", "Idioma");
+    option = getByRole(listbox, "option", "Alpine");
+    expect(combobox.getAttribute("aria-activedescendant")).toBe(option.id);
   });
 
   it("closes on outside pointer input and flips above the trigger", async () => {
