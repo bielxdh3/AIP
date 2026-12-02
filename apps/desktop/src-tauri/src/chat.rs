@@ -1,3 +1,5 @@
+mod routing;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     fs,
@@ -1149,22 +1151,30 @@ impl ChatCoordinator {
             .map_err(|_| "operation_failed")?;
         let provider = lock(&self.inner.provider).clone();
         let default_model_ref = settings.selected_model_ref;
-        let selected_model_ref = conversation
-            .model_override_ref
-            .clone()
-            .or(default_model_ref.clone());
+        let available_model_refs = provider
+            .models
+            .iter()
+            .map(|model| model.model_ref.as_str())
+            .collect::<Vec<_>>();
+        let route = routing::resolve_local_model_route(
+            conversation.model_override_ref.as_deref(),
+            None,
+            default_model_ref.as_deref(),
+            &available_model_refs,
+        );
+        let selected_model_available = route.model_ref.is_some();
+        let selected_model_ref = route.model_ref.map(str::to_owned).or_else(|| {
+            conversation
+                .model_override_ref
+                .clone()
+                .or(default_model_ref.clone())
+        });
         let model_override_ref = conversation.model_override_ref.clone();
         let effective_model_source = if model_override_ref.is_some() {
             "conversation_override"
         } else {
             "agent_default"
         };
-        let selected_model_available = selected_model_ref.as_ref().is_some_and(|selected| {
-            provider
-                .models
-                .iter()
-                .any(|model| &model.model_ref == selected)
-        });
         let auto_candidate_available = self.auto_candidate_available();
         let queue = lock(&self.inner.queue).snapshots();
         let simulated_state = self
@@ -1358,21 +1368,30 @@ impl ChatCoordinator {
             .conversations
             .get(agent_id)
             .and_then(|chat| chat.model_override_ref.clone());
+        let available_model_refs = state
+            .provider
+            .models
+            .iter()
+            .map(|model| model.model_ref.as_str())
+            .collect::<Vec<_>>();
+        let route = routing::resolve_local_model_route(
+            temporary_model_override.as_deref(),
+            None,
+            state.default_model_ref.as_deref(),
+            &available_model_refs,
+        );
         state.model_override_ref = temporary_model_override.clone();
-        state.selected_model_ref = temporary_model_override.or(state.default_model_ref.clone());
+        state.selected_model_available = route.model_ref.is_some();
+        state.selected_model_ref = route.model_ref.map(str::to_owned).or_else(|| {
+            temporary_model_override
+                .clone()
+                .or(state.default_model_ref.clone())
+        });
         state.effective_model_source = if state.model_override_ref.is_some() {
             "temporary_override".into()
         } else {
             "agent_default".into()
         };
-        state.selected_model_available =
-            state.selected_model_ref.as_ref().is_some_and(|selected| {
-                state
-                    .provider
-                    .models
-                    .iter()
-                    .any(|model| &model.model_ref == selected)
-            });
         let simulated_state = self
             .inner
             .database
