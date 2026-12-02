@@ -20,3 +20,25 @@ python -m aip_runtime --stdio
 
 `--stdio` reserves stdout for protocol envelopes. Diagnostics are fixed, bounded messages
 written to stderr.
+
+## Optional local vector index
+
+The standalone vector adapter is available with the `qdrant` extra (`aip-runtime[qdrant]`). It uses the official
+Qdrant client in embedded local mode at a caller-configured private data path; it does not start a server or use a
+hosted service. It stores vectors and opaque owner, agent, memory, and embedding identity fields, never memory text.
+Vectors can still encode private information, so the configured directory must remain inside the application's
+private local data area. Embedded storage supports one writer per owner/agent scope.
+
+Every adapter instance requires a trusted `MemoryScope`, an `EmbeddingConfig` (`model_id`, `model_version`, and
+dimensions), and an `EligibilityAuthority`. On each search and rebuild, the authority must return an
+`EligibilitySnapshot` containing the current owner/agent scope and eligible memory IDs from Rust/SQLite through a
+future versioned host contract. The snapshot scope must match the trusted instance scope. No such provider or
+vector-search protocol is currently wired into AIP; chat and context assembly do not use this adapter. Missing or
+mismatched authority fails closed, and an authoritative empty ID set returns no hits without querying Qdrant. Search
+returns only opaque IDs and scores; Rust must resolve IDs against current canonical authority before exposing memory
+content.
+
+Deletion, reindexing, model/version or dimension changes, and recovery require a full rebuild from a fresh
+authoritative snapshot. Invalidation marks the index unavailable before attempting Qdrant deletion. A partial
+rebuild, storage reset failure, or reopened index remains unavailable until a complete rebuild succeeds. The
+adapter never treats cached Qdrant points as the source of eligibility.
