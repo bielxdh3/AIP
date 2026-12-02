@@ -107,6 +107,8 @@ Responsibilities:
 - summarization;
 - structured response generation;
 - later tool planning and emotional-hypothesis classification.
+- official MCP SDK client calls to explicitly registered external tools, resources, and prompts;
+  Rust authorizes each discovery and invocation before sending it to Python.
 
 Python must not be the sole owner of:
 
@@ -169,6 +171,14 @@ Protocol rules:
 - no raw shell command method;
 - stderr reserved for sanitized diagnostics;
 - malformed messages terminate or quarantine the runtime connection safely.
+
+Protocol v1 also carries typed `mcp.discover`, `mcp.invoke`, and `mcp.cancel` requests.
+These remain on the managed stdio channel. Rust loads the registered server configuration and
+checks the agent, action grant, safe mode, temporary-chat flag, and any required one-use
+approval before constructing a request. The MCP result envelope is bounded and remains
+untrusted presentation data; server descriptions, annotations, and results do not affect
+Rust authorization. HTTP client transport requires explicit Owner opt-in and opens no
+Python listener.
 
 Example envelope:
 

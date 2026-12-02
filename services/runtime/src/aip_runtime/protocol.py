@@ -16,6 +16,8 @@ MAX_STREAM_CHUNK_BYTES = 8_192
 MAX_ASSISTANT_OUTPUT_BYTES = 65_536
 MAX_DISCOVERED_MODELS = 64
 MAX_PROVIDER_ERROR_BYTES = 256
+MAX_MCP_RESULT_BYTES = 16_384
+MAX_MCP_CATALOG_ITEMS = 64
 
 METHODS = {
     "runtime.health",
@@ -24,6 +26,9 @@ METHODS = {
     "provider.show",
     "generation.start",
     "generation.cancel",
+    "mcp.discover",
+    "mcp.invoke",
+    "mcp.cancel",
 }
 
 

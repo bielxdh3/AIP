@@ -444,3 +444,23 @@ download, remote access, Android, voice, extension, memory, or BielOS integratio
 # Phase 3 foundation
 
 Conversation and memory ownership is enforced by agent ID in persistent database operations. A conversation belonging to one agent cannot be selected by another.
+
+## External MCP tools implemented controls
+
+- `mcp==2.3.0` is pinned with its resolved transitive packages and full license texts. The
+  Python runtime uses the official SDK client only; it does not open a listener or access
+  SQLite.
+- Rust stores registered server configuration, discovered catalog, per-agent/action grants,
+  pending tool approvals, and MCP audit records. Missing grants deny calls. Descriptions,
+  annotations, schemas, resource contents, and prompt text are untrusted and never grant
+  permission or change action classification.
+- Every MCP tool call requires a one-use approval bound to the exact argument JSON and expires
+  after five minutes. Resources and prompts also require individual per-agent grants.
+- Discovery, permission changes, and invocation are blocked in safe mode and temporary chats.
+  HTTP and HTTPS client transport requires an explicit Owner opt-in; the Python runtime opens
+  no inbound port.
+- Calls are bounded to 16 argument fields and 8 KiB of arguments, 64 catalog entries per
+  action kind, 16 KiB of result JSON, a 15-second SDK deadline, and four concurrent requests.
+  Timeout, runtime shutdown, and `mcp.cancel` request cancellation from the SDK client.
+- MCP audit records contain server/action identifiers, event, result code, and timestamp. They
+  exclude arguments, results, endpoint URLs, and environment values.

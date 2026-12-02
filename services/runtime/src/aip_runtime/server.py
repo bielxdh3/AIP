@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import IO, Any
 
 from .diagnostics import emit_diagnostic, emit_trace
+from .mcp_client import handle_mcp_request
 from .ollama import CancelledError, ConnectionLike, OllamaClient, ProviderError
 from .protocol import (
     MAX_CONTEXT_BYTES,
@@ -23,6 +24,8 @@ from .protocol import (
     result_response,
 )
 from .readiness import OllamaRuntimeManager
+
+MAX_ACTIVE_MCP_REQUESTS = 4
 
 
 @dataclass
@@ -64,6 +67,8 @@ class RuntimeServer:
         self._generation_workers: set[threading.Thread] = set()
         self._provider_lock = threading.Lock()
         self._provider_workers: set[threading.Thread] = set()
+        self._mcp_lock = threading.Lock()
+        self._mcp_requests: dict[str, tuple[threading.Event, threading.Thread]] = {}
 
     def serve(self, input_stream: IO[bytes]) -> int:
         while raw_line := input_stream.readline(MAX_MESSAGE_BYTES + 2):
@@ -110,6 +115,10 @@ class RuntimeServer:
                     self._start_generation(request_id, params)
                 elif method == "generation.cancel":
                     self._cancel_generation(request_id, params)
+                elif method in {"mcp.discover", "mcp.invoke"}:
+                    self._spawn_mcp(request_id, method, params)
+                elif method == "mcp.cancel":
+                    self._cancel_mcp(request_id, params)
             except (BrokenPipeError, OSError):
                 self._diagnostic("runtime_stdout_write_failed")
                 self.shutdown()
@@ -144,6 +153,51 @@ class RuntimeServer:
             provider_workers = list(self._provider_workers)
         for worker in provider_workers:
             worker.join(timeout=5.0)
+        with self._mcp_lock:
+            mcp_requests = list(self._mcp_requests.values())
+            for cancel_event, _worker in mcp_requests:
+                cancel_event.set()
+        for _cancel_event, worker in mcp_requests:
+            worker.join(timeout=5.0)
+
+    def _spawn_mcp(self, request_id: str, method: str, params: dict[str, Any]) -> None:
+        with self._mcp_lock:
+            if request_id in self._mcp_requests:
+                self._write(error_response(request_id, "mcp_request_invalid"))
+                return
+            if len(self._mcp_requests) >= MAX_ACTIVE_MCP_REQUESTS:
+                self._write(error_response(request_id, "mcp_request_limit"))
+                return
+            cancel_event = threading.Event()
+
+            def run() -> None:
+                try:
+                    result = handle_mcp_request(method, params, cancel_event)
+                    self._write(result_response(request_id, {"mcpResult": result}))
+                except ProtocolError as error:
+                    self._write(error_response(request_id, error.code))
+                except Exception:
+                    self._write(error_response(request_id, "mcp_server_unavailable"))
+                finally:
+                    with self._mcp_lock:
+                        self._mcp_requests.pop(request_id, None)
+
+            worker = threading.Thread(target=run, name="aip-mcp", daemon=False)
+            self._mcp_requests[request_id] = (cancel_event, worker)
+            worker.start()
+
+    def _cancel_mcp(self, request_id: str, params: dict[str, Any]) -> None:
+        target = params.get("requestId")
+        if not isinstance(target, str) or not target or len(target) > 128:
+            self._write(error_response(request_id, "mcp_request_invalid"))
+            return
+        with self._mcp_lock:
+            current = self._mcp_requests.get(target)
+            if current is None:
+                self._write(error_response(request_id, "mcp_request_not_found"))
+                return
+            current[0].set()
+        self._write(result_response(request_id, {"status": "cancelling"}))
 
     def _spawn_provider(self, request_id: str, operation: str, params: dict[str, Any]) -> None:
         def run() -> None:
