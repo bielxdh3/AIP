@@ -7,13 +7,19 @@ import unittest
 from pathlib import Path
 
 from aip_runtime import PROTOCOL_VERSION, handle_line, health_document
-from aip_runtime.protocol import encode_message
+from aip_runtime.protocol import ProtocolError, encode_message, parse_request
 
 
 class RuntimeProtocolTests(unittest.TestCase):
     def test_health_document_is_deterministic(self) -> None:
         expected = {
-            "capabilities": ["ollama.discovery", "ollama.chat", "generation.cancel"],
+            "capabilities": [
+                "ollama.discovery",
+                "ollama.chat",
+                "generation.cancel",
+                "workflow.checkpoint",
+                "workflow.resume",
+            ],
             "name": "aip-runtime",
             "protocolVersion": PROTOCOL_VERSION,
             "status": "ready",
@@ -35,6 +41,26 @@ class RuntimeProtocolTests(unittest.TestCase):
         self.assertFalse(should_stop)
         self.assertEqual(response["id"], "health-test")
         self.assertEqual(response["result"]["status"], "ready")  # type: ignore[index]
+
+    def test_supervised_workflow_start_is_accepted_by_the_versioned_protocol(self) -> None:
+        line = json.dumps(
+            {
+                "protocolVersion": PROTOCOL_VERSION,
+                "id": "workflow-start",
+                "method": "workflow.start",
+                "params": {
+                    "runId": "run-a",
+                    "agentId": "astra",
+                    "steps": [{"id": "step-a", "kind": "retrieve", "input": {}}],
+                    "temporaryChat": False,
+                },
+            }
+        )
+        try:
+            request = parse_request(line)
+        except ProtocolError as error:
+            self.fail(f"versioned workflow.start must be accepted: {error.code}")
+        self.assertEqual(request["method"], "workflow.start")
 
     def test_malformed_and_wrong_version_messages_are_rejected(self) -> None:
         malformed, _ = handle_line("not-json")

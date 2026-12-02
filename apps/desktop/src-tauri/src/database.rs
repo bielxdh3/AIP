@@ -46,7 +46,8 @@ const MIGRATION_0027: &str = include_str!("../migrations/0027_conversation_empty
 const MIGRATION_0028: &str = include_str!("../migrations/0028_optional_human_identity.sql");
 const MIGRATION_0029: &str = include_str!("../migrations/0029_conversation_title_provenance.sql");
 const MIGRATION_0030: &str = include_str!("../migrations/0030_conversation_title_attempt.sql");
-const MIGRATIONS: [(i64, &str); 30] = [
+const MIGRATION_0031: &str = include_str!("../migrations/0031_supervised_workflows.sql");
+const MIGRATIONS: [(i64, &str); 31] = [
     (1, MIGRATION_0001),
     (2, MIGRATION_0002),
     (3, MIGRATION_0003),
@@ -77,6 +78,7 @@ const MIGRATIONS: [(i64, &str); 30] = [
     (28, MIGRATION_0028),
     (29, MIGRATION_0029),
     (30, MIGRATION_0030),
+    (31, MIGRATION_0031),
 ];
 pub const OWNER_ID: &str = "usr_owner_local";
 pub const ASTRA_ID: &str = "agt_astra_provisional";
@@ -3363,6 +3365,28 @@ mod tests {
         }
         drop(first);
         drop(second);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn fresh_database_has_isolated_supervised_workflow_checkpoints() {
+        let path = test_path();
+        let database = Database::initialize(&path).expect("database should initialize");
+        let connection = database.open().expect("database should open");
+        let tables: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name IN ('workflow_runs', 'workflow_checkpoints')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("workflow table query should succeed");
+        assert_eq!(
+            tables, 2,
+            "workflow runs and checkpoints need their own tables"
+        );
+        drop(connection);
+        drop(database);
         cleanup(&path);
     }
 

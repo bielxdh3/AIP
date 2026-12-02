@@ -111,7 +111,7 @@ class LockedOutput:
                 for line in self._lines:
                     decoded = json.loads(line)
                     if predicate(decoded):
-                        return decoded
+                        return cast(dict[str, object], decoded)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise AssertionError("synthetic output timeout")
@@ -119,7 +119,7 @@ class LockedOutput:
 
     def decoded(self) -> list[dict[str, object]]:
         with self._condition:
-            return [json.loads(line) for line in self._lines]
+            return [cast(dict[str, object], json.loads(line)) for line in self._lines]
 
 
 class LifecycleClient:
@@ -438,6 +438,56 @@ class RuntimeServerTests(unittest.TestCase):
             time.sleep(0.005)
         with server._provider_lock:
             self.assertFalse(server._provider_workers)
+
+    def test_workflow_start_emits_a_run_scoped_checkpoint_before_rust_retrieval(self) -> None:
+        input_stream = QueueInput()
+        output = LockedOutput()
+        server = RuntimeServer(output, FakeClient())  # type: ignore[arg-type]
+        result: list[int] = []
+        worker = threading.Thread(
+            target=lambda: result.append(server.serve(cast(IO[bytes], input_stream)))
+        )
+        worker.start()
+        input_stream.send(
+            {
+                "protocolVersion": 1,
+                "id": "workflow-start",
+                "method": "workflow.start",
+                "params": {
+                    "runId": "run-a",
+                    "agentId": "agent-a",
+                    "steps": [{"id": "retrieve-a", "kind": "retrieve", "input": {}}],
+                    "temporaryChat": False,
+                },
+            }
+        )
+        accepted = output.wait_for(lambda line: line.get("id") == "workflow-start")
+        self.assertEqual(
+            cast(dict[str, object], accepted.get("result", {})).get("status"), "accepted"
+        )
+        output.wait_for(
+            lambda line: (
+                line.get("event") == "workflow.checkpoint" and line.get("status") == "awaiting_rust"
+            )
+        )
+        input_stream.send(
+            {
+                "protocolVersion": 1,
+                "id": "shutdown",
+                "method": "runtime.shutdown",
+                "params": {},
+            }
+        )
+        output.wait_for(lambda line: line.get("id") == "shutdown")
+        worker.join(timeout=2.0)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(result, [0])
+        checkpoints = [
+            line for line in output.decoded() if line.get("event") == "workflow.checkpoint"
+        ]
+        self.assertGreaterEqual(len(checkpoints), 1)
+        self.assertEqual(checkpoints[0].get("runId"), "run-a")
+        self.assertEqual(checkpoints[-1].get("status"), "awaiting_rust")
 
 
 if __name__ == "__main__":

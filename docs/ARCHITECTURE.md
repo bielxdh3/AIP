@@ -121,6 +121,24 @@ Python must not be the sole owner of:
 
 Python returns candidates and results. Rust validates and persists authoritative state.
 
+### 3.3.1 Supervised workflows
+
+The Python runtime uses a pinned LangGraph adapter for bounded step routing. A run may contain
+agent generation, Rust retrieval, and a Rust tool action. The graph pauses at retrieval and tool
+steps; it never reads SQLite, retrieves agent data, approves an action, or executes a tool.
+
+Rust creates the run under the local Owner and agent, stores its plan and bounded checkpoint in
+run-scoped workflow tables, validates every checkpoint event, and exposes inspect, cancel, and
+resume operations. A restored run keeps its run ID and replays its last Rust-owned checkpoint.
+Tool actions continue through the existing Rust tool session, permission, approval, confirmation,
+idempotency, and audit path. Resume accepts a tool result only when it belongs to the exact
+run-and-step idempotency key and matches the pending tool, session, and input.
+
+The adapter limits plans to eight steps, inputs and results to 8 KiB, checkpoints to 32 KiB, and
+run duration to 120 seconds. LangGraph's in-memory saver is only an execution cache; durable
+checkpoints live in Rust-owned SQLite. Temporary-chat checkpoints pass through process memory
+only, are never written to SQLite, and cannot contain tool steps. Safe mode cancels durable runs.
+
 ### 3.4 Ollama
 
 Ollama is the first model adapter.

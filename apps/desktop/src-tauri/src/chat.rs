@@ -984,6 +984,7 @@ struct ChatInner {
 
 trait ChatEventSink: Send + Sync {
     fn emit(&self, event: PhaseOneEvent);
+    fn emit_workflow_checkpoint(&self, _event: serde_json::Value) {}
 }
 
 struct TauriEventSink {
@@ -1003,6 +1004,10 @@ impl ChatEventSink for TauriEventSink {
         } else {
             let _ = self.app.emit(EVENT_NAME, event);
         }
+    }
+
+    fn emit_workflow_checkpoint(&self, event: serde_json::Value) {
+        let _ = self.app.emit("workflow-checkpoint", event);
     }
 }
 
@@ -2180,6 +2185,21 @@ impl ChatCoordinator {
             RuntimeNotice::Output(RuntimeOutput::Event(event)) => {
                 self.handle_generation_event(event)
             }
+            RuntimeNotice::Output(RuntimeOutput::WorkflowCheckpoint {
+                request_id,
+                run_id,
+                agent_id,
+                status,
+                temporary_chat,
+                checkpoint,
+            }) => self.handle_workflow_checkpoint(
+                request_id,
+                run_id,
+                agent_id,
+                status,
+                temporary_chat,
+                checkpoint,
+            ),
             RuntimeNotice::Trace {
                 request_id,
                 event,
@@ -2216,6 +2236,7 @@ impl ChatCoordinator {
                     .cancellation_recovery
                     .store(false, Ordering::SeqCst);
                 let _ = self.refresh_models();
+                self.restore_workflow_runs();
                 self.dispatch_next();
             }
             RuntimeNotice::Output(RuntimeOutput::Accepted { id }) => {
@@ -2227,6 +2248,87 @@ impl ChatCoordinator {
                 } else {
                     self.trace(&id, "runtime_accepted_ignored", None, None);
                 }
+            }
+        }
+    }
+
+    fn handle_workflow_checkpoint(
+        &self,
+        request_id: String,
+        run_id: String,
+        agent_id: String,
+        status: String,
+        temporary_chat: bool,
+        checkpoint: Option<serde_json::Value>,
+    ) {
+        let mut event = serde_json::json!({
+            "requestId": request_id,
+            "runId": run_id,
+            "agentId": agent_id,
+            "status": status,
+            "temporaryChat": temporary_chat,
+        });
+        if let Some(checkpoint) = checkpoint {
+            if temporary_chat {
+                event["checkpoint"] = checkpoint;
+            } else {
+                match self.inner.database.save_workflow_checkpoint(
+                    event["agentId"].as_str().unwrap_or_default(),
+                    event["runId"].as_str().unwrap_or_default(),
+                    event["status"].as_str().unwrap_or_default(),
+                    &checkpoint,
+                ) {
+                    Ok(run) => {
+                        event["run"] = serde_json::to_value(run).unwrap_or(serde_json::Value::Null);
+                        event["checkpoint"] = checkpoint;
+                    }
+                    Err(error) => {
+                        event["status"] = serde_json::Value::String("failed".into());
+                        event["errorCode"] = serde_json::Value::String(error.code().to_owned());
+                    }
+                }
+            }
+        } else if !temporary_chat
+            && matches!(event["status"].as_str(), Some("failed" | "cancelled"))
+        {
+            let _ = self.inner.database.mark_workflow_status(
+                event["agentId"].as_str().unwrap_or_default(),
+                event["runId"].as_str().unwrap_or_default(),
+                event["status"].as_str().unwrap_or_default(),
+            );
+        }
+        self.inner.events.emit_workflow_checkpoint(event);
+    }
+
+    fn restore_workflow_runs(&self) {
+        for agent in self
+            .inner
+            .database
+            .snapshot()
+            .map(|snapshot| snapshot.agents)
+            .unwrap_or_default()
+        {
+            let Ok(runs) = self.inner.database.list_workflow_runs(&agent.id) else {
+                continue;
+            };
+            for run in runs.into_iter().filter(|run| {
+                matches!(
+                    run.status.as_str(),
+                    "starting" | "running" | "awaiting_rust" | "awaiting_approval"
+                )
+            }) {
+                let request_id = format!("workflow-restore-{}", uuid::Uuid::now_v7());
+                let Ok(request) = crate::protocol::workflow_restore_request(
+                    &request_id,
+                    &run.id,
+                    &run.agent_id,
+                    &run.steps,
+                    run.expires_at,
+                    run.checkpoint.as_ref(),
+                ) else {
+                    continue;
+                };
+                let _ = self.inner.runtime.send(request);
             }
         }
     }

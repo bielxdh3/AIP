@@ -21,6 +21,7 @@ import {
   parseVoiceDevice,
   parseToolAction,
   parseToolActionInput,
+  parseWorkflowCheckpointEvent,
   parseToolAudit,
   parseToolCatalog,
   parseToolSession,
@@ -386,11 +387,46 @@ describe("cognitive contracts", () => {
 
 describe("voice contracts", () => {
   it("accepts only bounded local voice device records", () => {
-    expect(parseVoiceDevice({ schemaVersion: 1, reference: "local:wavein:0", direction: "input", displayName: "Microfone" })).not.toBeNull();
-    expect(parseVoiceDevice({ schemaVersion: 1, reference: "local:waveout:0", direction: "output", displayName: "Saída" })).not.toBeNull();
-    expect(parseVoiceDevice({ schemaVersion: 2, reference: "local:wavein:0", direction: "input", displayName: "x" })).toBeNull();
-    expect(parseVoiceDevice({ schemaVersion: 1, reference: "remote:wavein:0", direction: "input", displayName: "x" })).toBeNull();
-    expect(parseVoiceDevice({ schemaVersion: 1, reference: "local:wavein:0", direction: "other", displayName: "x" })).toBeNull();
+    expect(
+      parseVoiceDevice({
+        schemaVersion: 1,
+        reference: "local:wavein:0",
+        direction: "input",
+        displayName: "Microfone",
+      }),
+    ).not.toBeNull();
+    expect(
+      parseVoiceDevice({
+        schemaVersion: 1,
+        reference: "local:waveout:0",
+        direction: "output",
+        displayName: "Saída",
+      }),
+    ).not.toBeNull();
+    expect(
+      parseVoiceDevice({
+        schemaVersion: 2,
+        reference: "local:wavein:0",
+        direction: "input",
+        displayName: "x",
+      }),
+    ).toBeNull();
+    expect(
+      parseVoiceDevice({
+        schemaVersion: 1,
+        reference: "remote:wavein:0",
+        direction: "input",
+        displayName: "x",
+      }),
+    ).toBeNull();
+    expect(
+      parseVoiceDevice({
+        schemaVersion: 1,
+        reference: "local:wavein:0",
+        direction: "other",
+        displayName: "x",
+      }),
+    ).toBeNull();
   });
 
   it("accepts provider status without exposing executable paths", () => {
@@ -437,24 +473,37 @@ describe("voice contracts", () => {
     };
     expect(parseLocalProvider(provider)).not.toBeNull();
     expect(parseLocalProviders([provider])).not.toBeNull();
-    expect(parseLocalProvider({ ...provider, executablePath: "C:/private/provider.exe" })).toBeNull();
-    expect(parseLocalProvider({ ...provider, kind: "visual", protocolVersion: "aip-voice-v1" })).toBeNull();
+    expect(
+      parseLocalProvider({
+        ...provider,
+        executablePath: "C:/private/provider.exe",
+      }),
+    ).toBeNull();
+    expect(
+      parseLocalProvider({
+        ...provider,
+        kind: "visual",
+        protocolVersion: "aip-voice-v1",
+      }),
+    ).toBeNull();
   });
 
   it("accepts bounded Ollama snapshots and rejects malformed models", () => {
     const snapshot = {
       state: "available" as const,
       detailCode: "provider_available",
-      models: [{
-        ref: "ollama:fixture-model",
-        providerModelId: "fixture-model",
-        displayName: "Fixture model",
-        size: 1_024,
-        family: null,
-        parameterSize: null,
-        quantization: null,
-        capabilities: [],
-      }],
+      models: [
+        {
+          ref: "ollama:fixture-model",
+          providerModelId: "fixture-model",
+          displayName: "Fixture model",
+          size: 1_024,
+          family: null,
+          parameterSize: null,
+          quantization: null,
+          capabilities: [],
+        },
+      ],
       refreshedAt: 1,
     };
     const model = snapshot.models[0]!;
@@ -625,11 +674,46 @@ describe("supervised tool contracts", () => {
         },
       ]),
     ).not.toBeNull();
-    expect(parseToolExecutionResult({ status: "executed", output: "moved", changed: true, untrusted: true })).not.toBeNull();
-    expect(parseToolCompensation({ kind: "workspace_move", available: true, description: "bounded", moves: [{ from: "a.txt", to: "b.txt", identity: "win:1:2" }] })).not.toBeNull();
-    expect(parseWorkspaceRoot({ id: "wrt_opaque", enabled: true, createdAt: 1, updatedAt: 2 })).not.toBeNull();
-    expect(parseWorkspaceRootRequest({ agentId: "agt_astra_provisional", path: "C:/workspace", idempotencyKey: "root-1", temporaryChat: false })).not.toBeNull();
-    expect(parseWorkspaceRootIdRequest({ agentId: "agt_astra_provisional", rootId: "wrt_opaque", idempotencyKey: "root-2", temporaryChat: false })).not.toBeNull();
+    expect(
+      parseToolExecutionResult({
+        status: "executed",
+        output: "moved",
+        changed: true,
+        untrusted: true,
+      }),
+    ).not.toBeNull();
+    expect(
+      parseToolCompensation({
+        kind: "workspace_move",
+        available: true,
+        description: "bounded",
+        moves: [{ from: "a.txt", to: "b.txt", identity: "win:1:2" }],
+      }),
+    ).not.toBeNull();
+    expect(
+      parseWorkspaceRoot({
+        id: "wrt_opaque",
+        enabled: true,
+        createdAt: 1,
+        updatedAt: 2,
+      }),
+    ).not.toBeNull();
+    expect(
+      parseWorkspaceRootRequest({
+        agentId: "agt_astra_provisional",
+        path: "C:/workspace",
+        idempotencyKey: "root-1",
+        temporaryChat: false,
+      }),
+    ).not.toBeNull();
+    expect(
+      parseWorkspaceRootIdRequest({
+        agentId: "agt_astra_provisional",
+        rootId: "wrt_opaque",
+        idempotencyKey: "root-2",
+        temporaryChat: false,
+      }),
+    ).not.toBeNull();
   });
 
   it("rejects unsafe or malformed tool payloads", () => {
@@ -644,16 +728,80 @@ describe("supervised tool contracts", () => {
         },
       }),
     ).toBeNull();
-    expect(parseToolExecutionResult({ status: "executed", output: "moved", changed: "yes", untrusted: true })).toBeNull();
-    expect(parseToolExecutionResult({ status: "unknown", output: "moved", changed: true, untrusted: true })).toBeNull();
-    expect(parseToolCompensation({ kind: "workspace_move", available: true, description: "bounded", moves: [{ from: "a.txt\u0000", to: "b.txt", identity: "win:1:2" }] })).toBeNull();
-    expect(parseToolActionInput({ kind: "workspaceOrganize", moves: [{ from: "a.txt", to: "b.txt", sourceIdentity: "unix:1:2" }] })).not.toBeNull();
-    expect(parseToolActionInput({ kind: "workspaceOrganize", moves: [{ from: "a.txt", to: "b.txt", sourceIdentity: "x".repeat(129) }] })).toBeNull();
-    expect(parseToolActionInput({ kind: "workspaceOrganize", moves: [{ from: "a.txt", to: "b.txt", sourceIdentity: "unix:\u00001:2" }] })).toBeNull();
+    expect(
+      parseToolExecutionResult({
+        status: "executed",
+        output: "moved",
+        changed: "yes",
+        untrusted: true,
+      }),
+    ).toBeNull();
+    expect(
+      parseToolExecutionResult({
+        status: "unknown",
+        output: "moved",
+        changed: true,
+        untrusted: true,
+      }),
+    ).toBeNull();
+    expect(
+      parseToolCompensation({
+        kind: "workspace_move",
+        available: true,
+        description: "bounded",
+        moves: [{ from: "a.txt\u0000", to: "b.txt", identity: "win:1:2" }],
+      }),
+    ).toBeNull();
+    expect(
+      parseToolActionInput({
+        kind: "workspaceOrganize",
+        moves: [{ from: "a.txt", to: "b.txt", sourceIdentity: "unix:1:2" }],
+      }),
+    ).not.toBeNull();
+    expect(
+      parseToolActionInput({
+        kind: "workspaceOrganize",
+        moves: [
+          { from: "a.txt", to: "b.txt", sourceIdentity: "x".repeat(129) },
+        ],
+      }),
+    ).toBeNull();
+    expect(
+      parseToolActionInput({
+        kind: "workspaceOrganize",
+        moves: [
+          { from: "a.txt", to: "b.txt", sourceIdentity: "unix:\u00001:2" },
+        ],
+      }),
+    ).toBeNull();
     expect(parseToolAction({ ...action, summary: "x".repeat(513) })).toBeNull();
-    expect(parseToolAction({ ...action, affectedResources: Array.from({ length: 65 }, (_, index) => `r${index}`) })).toBeNull();
-    expect(parseToolActionInput({ kind: "workspaceOrganize", moves: Array.from({ length: 33 }, () => ({ from: "a.txt", to: "b.txt" })) })).toBeNull();
-    expect(parseToolSession({ ...session, permissions: Array.from({ length: 13 }, (_, index) => ({ toolId: `tool-${index}`, permission: "preview" as const })) })).toBeNull();
+    expect(
+      parseToolAction({
+        ...action,
+        affectedResources: Array.from(
+          { length: 65 },
+          (_, index) => `r${index}`,
+        ),
+      }),
+    ).toBeNull();
+    expect(
+      parseToolActionInput({
+        kind: "workspaceOrganize",
+        moves: Array.from({ length: 33 }, () => ({
+          from: "a.txt",
+          to: "b.txt",
+        })),
+      }),
+    ).toBeNull();
+    expect(
+      parseToolSession({
+        ...session,
+        permissions: Array.from({ length: 13 }, (_, index) => ({
+          toolId: `tool-${index}`,
+          permission: "preview" as const,
+        })),
+      }),
+    ).toBeNull();
     const audit = {
       id: "audit-1",
       actionId: action.id,
@@ -667,11 +815,28 @@ describe("supervised tool contracts", () => {
       createdAt: 1,
     };
     expect(parseToolAudit([audit])).not.toBeNull();
-    expect(parseToolAudit([{ ...audit, actionId: "a".repeat(129) }])).toBeNull();
-    expect(parseToolAudit([{ ...audit, sessionId: "session\u0000id" }])).toBeNull();
-    expect(parseWorkspaceRoots(Array.from({ length: 65 }, (_, index) => ({ id: `wrt-${index}`, enabled: true, createdAt: 1, updatedAt: 1 })))).toBeNull();
-    expect(parseToolCatalog(Array.from({ length: 17 }, () => manifest))).toBeNull();
-    expect(parseToolSessions(Array.from({ length: 33 }, () => session))).toBeNull();
+    expect(
+      parseToolAudit([{ ...audit, actionId: "a".repeat(129) }]),
+    ).toBeNull();
+    expect(
+      parseToolAudit([{ ...audit, sessionId: "session\u0000id" }]),
+    ).toBeNull();
+    expect(
+      parseWorkspaceRoots(
+        Array.from({ length: 65 }, (_, index) => ({
+          id: `wrt-${index}`,
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 1,
+        })),
+      ),
+    ).toBeNull();
+    expect(
+      parseToolCatalog(Array.from({ length: 17 }, () => manifest)),
+    ).toBeNull();
+    expect(
+      parseToolSessions(Array.from({ length: 33 }, () => session)),
+    ).toBeNull();
     expect(parseToolAudit(Array.from({ length: 101 }, () => audit))).toBeNull();
     expect(
       parseToolActionInput({ kind: "shell", command: "whoami" }),
@@ -685,6 +850,47 @@ describe("supervised tool contracts", () => {
         message: "Ferramentas bloqueadas no modo seguro",
       }),
     ).not.toBeNull();
+  });
+});
+
+describe("supervised workflow checkpoint contracts", () => {
+  const checkpoint = {
+    runId: "run-1",
+    agentId: "agt_astra_provisional",
+    temporaryChat: true,
+    expiresAtMs: 2_000,
+    steps: [{ id: "retrieve-1", kind: "retrieve", input: { query: "local" } }],
+    cursor: 0,
+    results: [],
+    status: "awaiting_rust",
+    pendingStep: {
+      id: "retrieve-1",
+      kind: "retrieve",
+      input: { query: "local" },
+    },
+    resumeResult: null,
+    errorCode: null,
+  };
+
+  it("accepts a bounded run scoped checkpoint and rejects identity or temp scope mismatch", () => {
+    const event = {
+      requestId: "workflow-1",
+      runId: "run-1",
+      agentId: "agt_astra_provisional",
+      status: "awaiting_rust",
+      temporaryChat: true,
+      checkpoint,
+    };
+    expect(parseWorkflowCheckpointEvent(event)).not.toBeNull();
+    expect(
+      parseWorkflowCheckpointEvent({
+        ...event,
+        checkpoint: { ...checkpoint, temporaryChat: false },
+      }),
+    ).toBeNull();
+    expect(
+      parseWorkflowCheckpointEvent({ ...event, runId: "other-run" }),
+    ).toBeNull();
   });
 });
 
@@ -833,38 +1039,94 @@ describe("bounded extension execution contracts", () => {
 
   it("accepts bounded executable package and result payloads", () => {
     expect(parseExtensionPackage(packageValue)).not.toBeNull();
-    expect(parseExtensionExecutionRequest({
-      agentId: "agt_astra_provisional",
-      ownerUserId: "usr_owner_local",
-      extensionId: "fixture.notes",
-      revision: 1,
-      packageHash: packageValue.integritySha256,
-      input: "bounded",
-      idempotencyKey: "execute-1",
-      temporaryChat: false,
-    })).not.toBeNull();
-    expect(parseExtensionExecutionResult({
-      executionId: "execution-1",
-      status: "succeeded",
-      output: "agent_id:agt_astra_provisional",
-      error: null,
-      steps: 4,
-    })).not.toBeNull();
-    expect(parseExtensionExecutionCancellationRequest({
-      agentId: "agt_astra_provisional",
-      ownerUserId: "usr_owner_local",
-      executionId: "execution-1",
-    })).not.toBeNull();
+    expect(
+      parseExtensionExecutionRequest({
+        agentId: "agt_astra_provisional",
+        ownerUserId: "usr_owner_local",
+        extensionId: "fixture.notes",
+        revision: 1,
+        packageHash: packageValue.integritySha256,
+        input: "bounded",
+        idempotencyKey: "execute-1",
+        temporaryChat: false,
+      }),
+    ).not.toBeNull();
+    expect(
+      parseExtensionExecutionResult({
+        executionId: "execution-1",
+        status: "succeeded",
+        output: "agent_id:agt_astra_provisional",
+        error: null,
+        steps: 4,
+      }),
+    ).not.toBeNull();
+    expect(
+      parseExtensionExecutionCancellationRequest({
+        agentId: "agt_astra_provisional",
+        ownerUserId: "usr_owner_local",
+        executionId: "execution-1",
+      }),
+    ).not.toBeNull();
   });
 
   it("rejects malformed, unknown, duplicate, and oversized execution payloads", () => {
-    expect(parseExtensionPackage({ ...packageValue, integritySha256: "z".repeat(64) })).toBeNull();
-    expect(parseExtensionPackage({ ...packageValue, instructions: [{ op: "unknown" }] })).toBeNull();
-    expect(parseExtensionPackage({ ...packageValue, instructions: [{ op: "yield" }, { op: "yield" }] })).toBeNull();
-    expect(parseExtensionPackage({ ...packageValue, instructions: Array.from({ length: 33 }, () => ({ op: "yield" as const })) })).toBeNull();
-    expect(parseExtensionExecutionResult({ executionId: "execution-1", status: "unknown", output: null, error: null, steps: 0 })).toBeNull();
-    expect(parseExtensionExecutionResult({ executionId: "execution-1", status: "failed", output: "x".repeat(8193), error: null, steps: 1 })).toBeNull();
-    expect(parseExtensionExecutionRequest({ agentId: "agent", ownerUserId: "owner", extensionId: "fixture.notes", revision: 1, packageHash: "0".repeat(64), input: "x".repeat(4097), idempotencyKey: "key", temporaryChat: false, extra: true })).toBeNull();
+    expect(
+      parseExtensionPackage({
+        ...packageValue,
+        integritySha256: "z".repeat(64),
+      }),
+    ).toBeNull();
+    expect(
+      parseExtensionPackage({
+        ...packageValue,
+        instructions: [{ op: "unknown" }],
+      }),
+    ).toBeNull();
+    expect(
+      parseExtensionPackage({
+        ...packageValue,
+        instructions: [{ op: "yield" }, { op: "yield" }],
+      }),
+    ).toBeNull();
+    expect(
+      parseExtensionPackage({
+        ...packageValue,
+        instructions: Array.from({ length: 33 }, () => ({
+          op: "yield" as const,
+        })),
+      }),
+    ).toBeNull();
+    expect(
+      parseExtensionExecutionResult({
+        executionId: "execution-1",
+        status: "unknown",
+        output: null,
+        error: null,
+        steps: 0,
+      }),
+    ).toBeNull();
+    expect(
+      parseExtensionExecutionResult({
+        executionId: "execution-1",
+        status: "failed",
+        output: "x".repeat(8193),
+        error: null,
+        steps: 1,
+      }),
+    ).toBeNull();
+    expect(
+      parseExtensionExecutionRequest({
+        agentId: "agent",
+        ownerUserId: "owner",
+        extensionId: "fixture.notes",
+        revision: 1,
+        packageHash: "0".repeat(64),
+        input: "x".repeat(4097),
+        idempotencyKey: "key",
+        temporaryChat: false,
+        extra: true,
+      }),
+    ).toBeNull();
   });
 });
 
@@ -957,8 +1219,15 @@ describe("metadata-only screen vision contracts", () => {
   };
 
   it("accepts bounded synthetic fixtures, lifecycle records, results and audit", () => {
-    expect(parseScreenVisionProviderStatus({ state: "not_configured" })).not.toBeNull();
-    expect(parseScreenVisionProviderStatus({ state: "not_configured", path: "hidden" })).toBeNull();
+    expect(
+      parseScreenVisionProviderStatus({ state: "not_configured" }),
+    ).not.toBeNull();
+    expect(
+      parseScreenVisionProviderStatus({
+        state: "not_configured",
+        path: "hidden",
+      }),
+    ).toBeNull();
     expect(parseScreenVisionFixture(fixture)).not.toBeNull();
     expect(parseScreenVisionFixtures([fixture])).not.toBeNull();
     expect(parseScreenVisionPrivacy(privacy)).not.toBeNull();
@@ -1022,9 +1291,15 @@ describe("metadata-only screen vision contracts", () => {
     expect(
       parseScreenVisionHypothesis({ ...hypothesis, uncertain: false }),
     ).toBeNull();
-    expect(parseScreenVisionFixtures([fixture, fixture, fixture, fixture])).not.toBeNull();
-    expect(parseScreenVisionFixtures(Array.from({ length: 18 }, () => fixture))).not.toBeNull();
-    expect(parseScreenVisionFixtures(Array.from({ length: 19 }, () => fixture))).toBeNull();
+    expect(
+      parseScreenVisionFixtures([fixture, fixture, fixture, fixture]),
+    ).not.toBeNull();
+    expect(
+      parseScreenVisionFixtures(Array.from({ length: 18 }, () => fixture)),
+    ).not.toBeNull();
+    expect(
+      parseScreenVisionFixtures(Array.from({ length: 19 }, () => fixture)),
+    ).toBeNull();
   });
 });
 
