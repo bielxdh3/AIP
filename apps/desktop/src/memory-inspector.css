@@ -1,0 +1,180 @@
+.memory-inspector {
+  width: min(960px, 100%);
+  margin: var(--space-6) auto 0;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+
+.memory-inspector > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--control-height);
+  color: var(--color-text-strong);
+  cursor: pointer;
+  font-size: var(--type-section);
+  font-weight: 600;
+}
+
+.memory-inspector > summary:focus-visible,
+.memory-inspector button:focus-visible,
+.memory-inspector input:focus-visible,
+.memory-inspector select:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+}
+
+.memory-inspector-readonly {
+  color: var(--color-text-muted);
+  font-size: var(--type-label);
+  font-weight: 400;
+}
+
+.memory-inspector-content {
+  display: grid;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+.memory-inspector-guidance,
+.memory-inspector-history,
+.memory-inspector-status {
+  max-width: 68ch;
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.memory-inspector-history {
+  padding: var(--space-3);
+  border-left: 3px solid var(--color-warning);
+  background: var(--color-surface-raised);
+}
+
+.memory-inspector-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(150px, 0.3fr);
+  gap: var(--space-4);
+}
+
+.memory-inspector-filters label {
+  display: grid;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--type-label);
+}
+
+.memory-inspector-filters input,
+.memory-inspector-filters select {
+  width: 100%;
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  background: var(--color-surface-deep);
+  font: inherit;
+}
+
+.memory-inspector-records {
+  display: grid;
+  gap: var(--space-3);
+  max-height: min(52vh, 640px);
+  overflow: auto;
+}
+
+.memory-inspector-record {
+  min-width: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+
+.memory-inspector-record-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.memory-inspector-record-heading h3 {
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-strong);
+  font-size: var(--type-body);
+  overflow-wrap: anywhere;
+}
+
+.memory-inspector-record-heading > span {
+  flex: 0 0 auto;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 999px;
+  color: var(--color-text);
+  font-size: var(--type-label);
+}
+
+.memory-inspector-metadata {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--space-3) var(--space-5);
+  margin: 0;
+}
+
+.memory-inspector-metadata > div {
+  min-width: 0;
+}
+
+.memory-inspector-metadata dt {
+  color: var(--color-text-muted);
+  font-size: var(--type-label);
+  font-weight: 600;
+}
+
+.memory-inspector-metadata dd {
+  margin: 0;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.memory-inspector-metadata code {
+  font-family: var(--font-mono);
+  font-size: var(--type-meta);
+  overflow-wrap: anywhere;
+}
+
+.memory-inspector-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-danger);
+}
+
+.memory-inspector-error button {
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  background: var(--color-surface-raised);
+  cursor: pointer;
+  font: inherit;
+}
+
+@media (max-width: 640px) {
+  .memory-inspector {
+    padding: var(--space-3);
+  }
+
+  .memory-inspector-filters {
+    grid-template-columns: 1fr;
+  }
+}
