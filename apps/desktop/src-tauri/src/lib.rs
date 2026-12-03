@@ -1,3 +1,4 @@
+mod authorization;
 mod chat;
 mod cognitive;
 mod companion;
