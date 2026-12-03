@@ -11,6 +11,7 @@ mod gateway;
 #[cfg(test)]
 mod gateway_integration_tests;
 mod gateway_transport;
+mod mcp;
 mod native_overlay_region;
 mod orchestration;
 mod overlays;
@@ -28,6 +29,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
+    time::Duration,
 };
 
 #[cfg(any(test, not(debug_assertions)))]
@@ -80,6 +82,11 @@ use gateway_transport::{
     HandlerResponse as GatewayHandlerResponse, SecureHandler as GatewayHandler,
     TransportHandle as GatewayTransportHandle,
 };
+use mcp::{
+    McpActionPermissionRequest, McpAuditRecord, McpCatalogDefinition, McpCatalogItem,
+    McpInvocation, McpPendingCall, McpReadCallRequest, McpServer, McpServerRegistrationRequest,
+    McpToolApprovalRequest, McpToolPreviewRequest,
+};
 use orchestration::{OrchestrationManager, RoutingPolicy};
 use overlays::{InteractiveRegion, OverlayInputState};
 use runtime::RuntimeController;
@@ -90,7 +97,7 @@ use screen_vision::{
     ScreenVisionSession, ScreenVisionSessionCancellationRequest, ScreenVisionSessionRequest,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tools::{
     ToolAction, ToolActionCancellationRequest, ToolActionConfirmationRequest,
@@ -1352,6 +1359,239 @@ fn list_tool_audit(
         .ok_or("operation_unavailable")?
         .list_tool_audit(&agent_id)
         .map_err(|error| error.code())
+}
+
+#[tauri::command]
+fn list_mcp_servers(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<Vec<McpServer>, &'static str> {
+    state
+        .database
+        .as_ref()
+        .ok_or("operation_unavailable")?
+        .list_mcp_servers(&agent_id)
+        .map_err(|error| error.code())
+}
+
+#[tauri::command]
+fn register_mcp_server(
+    state: State<'_, AppState>,
+    request: McpServerRegistrationRequest,
+) -> Result<McpServer, &'static str> {
+    ensure_tool_mutation_allowed(state.inner(), &request.agent_id, request.temporary_chat)?;
+    state
+        .database
+        .as_ref()
+        .ok_or("operation_unavailable")?
+        .register_mcp_server(request)
+        .map_err(|error| error.code())
+}
+
+#[tauri::command]
+fn discover_mcp_actions(
+    state: State<'_, AppState>,
+    agent_id: String,
+    server_id: String,
+    temporary_chat: bool,
+) -> Result<Vec<McpCatalogItem>, &'static str> {
+    ensure_tool_mutation_allowed(state.inner(), &agent_id, temporary_chat)?;
+    let database = state.database.as_ref().ok_or("operation_unavailable")?;
+    let config = database
+        .mcp_server_runtime_config(&server_id, &agent_id)
+        .map_err(|error| error.code())?;
+    let result = state
+        .runtime
+        .request_mcp("mcp.discover", config, Duration::from_secs(18))?;
+    let definitions = parse_mcp_catalog_definitions(&result)?;
+    database
+        .store_mcp_catalog(&server_id, definitions)
+        .map_err(|error| error.code())?;
+    database
+        .list_mcp_catalog(&server_id, &agent_id)
+        .map_err(|error| error.code())
+}
+
+#[tauri::command]
+fn list_mcp_catalog(
+    state: State<'_, AppState>,
+    agent_id: String,
+    server_id: String,
+) -> Result<Vec<McpCatalogItem>, &'static str> {
+    state
+        .database
+        .as_ref()
+        .ok_or("operation_unavailable")?
+        .list_mcp_catalog(&server_id, &agent_id)
+        .map_err(|error| error.code())
+}
+
+#[tauri::command]
+fn set_mcp_action_permission(
+    state: State<'_, AppState>,
+    request: McpActionPermissionRequest,
+) -> Result<(), &'static str> {
+    ensure_tool_mutation_allowed(state.inner(), &request.agent_id, request.temporary_chat)?;
+    state
+        .database
+        .as_ref()
+        .ok_or("operation_unavailable")?
+        .set_mcp_action_permission(request)
+        .map_err(|error| error.code())
+}
+
+#[tauri::command]
+fn preview_mcp_tool_call(
+    state: State<'_, AppState>,
+    request: McpToolPreviewRequest,
+) -> Result<McpPendingCall, &'static str> {
+    ensure_tool_mutation_allowed(state.inner(), &request.agent_id, request.temporary_chat)?;
+    state
+        .database
+        .as_ref()
+        .ok_or("operation_unavailable")?
+        .preview_mcp_tool_call(request)
+        .map_err(|error| error.code())
+}
+
+#[tauri::command]
+fn decide_mcp_tool_call(
+    state: State<'_, AppState>,
+    request: McpToolApprovalRequest,
+) -> Result<McpPendingCall, &'static str> {
+    ensure_tool_mutation_allowed(state.inner(), &request.agent_id, request.temporary_chat)?;
+    state
+        .database
+        .as_ref()
+        .ok_or("operation_unavailable")?
+        .decide_mcp_tool_call(request)
+        .map_err(|error| error.code())
+}
+
+#[tauri::command]
+fn execute_mcp_tool_call(
+    state: State<'_, AppState>,
+    agent_id: String,
+    pending_id: String,
+    temporary_chat: bool,
+) -> Result<Value, &'static str> {
+    ensure_tool_mutation_allowed(state.inner(), &agent_id, temporary_chat)?;
+    let database = state.database.as_ref().ok_or("operation_unavailable")?;
+    let invocation = database
+        .take_approved_mcp_tool_call(&agent_id, &pending_id)
+        .map_err(|error| error.code())?;
+    execute_mcp_invocation(&state.runtime, database, &agent_id, invocation)
+}
+
+#[tauri::command]
+fn invoke_mcp_read_call(
+    state: State<'_, AppState>,
+    request: McpReadCallRequest,
+) -> Result<Value, &'static str> {
+    ensure_tool_mutation_allowed(state.inner(), &request.agent_id, request.temporary_chat)?;
+    let database = state.database.as_ref().ok_or("operation_unavailable")?;
+    let invocation = database
+        .authorize_mcp_read_call(request.clone())
+        .map_err(|error| error.code())?;
+    execute_mcp_invocation(&state.runtime, database, &request.agent_id, invocation)
+}
+
+#[tauri::command]
+fn list_mcp_audit(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<Vec<McpAuditRecord>, &'static str> {
+    state
+        .database
+        .as_ref()
+        .ok_or("operation_unavailable")?
+        .list_mcp_audit(&agent_id)
+        .map_err(|error| error.code())
+}
+
+fn execute_mcp_invocation(
+    runtime: &RuntimeController,
+    database: &Database,
+    agent_id: &str,
+    invocation: McpInvocation,
+) -> Result<Value, &'static str> {
+    let McpInvocation {
+        server_id,
+        server_config,
+        action_kind,
+        action_id,
+        arguments,
+    } = invocation;
+    let mut params = server_config
+        .as_object()
+        .cloned()
+        .ok_or("mcp_server_unavailable")?;
+    params.insert("action".into(), Value::String(action_kind.clone()));
+    params.insert("name".into(), Value::String(action_id.clone()));
+    params.insert("arguments".into(), arguments);
+    let result = runtime.request_mcp("mcp.invoke", Value::Object(params), Duration::from_secs(18));
+    let error_code = result.as_ref().err().copied();
+    let audit_result =
+        database.finish_mcp_call(agent_id, &server_id, &action_kind, &action_id, error_code);
+    match (result, audit_result) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(code), _) => Err(code),
+        (Ok(_), Err(_)) => Err("mcp_audit_failed"),
+    }
+}
+
+fn parse_mcp_catalog_definitions(
+    result: &Value,
+) -> Result<Vec<McpCatalogDefinition>, &'static str> {
+    let result = result.as_object().ok_or("mcp_response_invalid")?;
+    let mut definitions = Vec::new();
+    for (action_kind, collection, identifier, schema_key) in [
+        ("tool", "tools", "name", "inputSchema"),
+        ("resource", "resources", "uri", ""),
+        ("prompt", "prompts", "name", "arguments"),
+    ] {
+        let items = result
+            .get(collection)
+            .and_then(Value::as_array)
+            .ok_or("mcp_response_invalid")?;
+        if items.len() > 64 {
+            return Err("mcp_response_oversized");
+        }
+        for item in items {
+            let object = item.as_object().ok_or("mcp_response_invalid")?;
+            let action_id = object
+                .get(identifier)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty() && value.len() <= 512)
+                .ok_or("mcp_response_invalid")?;
+            let display_name = object
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty() && value.len() <= 512)
+                .unwrap_or(action_id);
+            let description = object
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let schema = if schema_key.is_empty() {
+                Value::Null
+            } else {
+                object.get(schema_key).cloned().unwrap_or(Value::Null)
+            };
+            definitions.push(McpCatalogDefinition {
+                action_kind: action_kind.into(),
+                action_id: action_id.into(),
+                display_name: display_name.into(),
+                description,
+                schema,
+            });
+        }
+    }
+    if definitions.len() > 192 {
+        return Err("mcp_response_oversized");
+    }
+    Ok(definitions)
 }
 
 fn ensure_extension_mutation_allowed(
@@ -3440,6 +3680,16 @@ pub fn run() {
             compensate_tool_action,
             cancel_tool_session,
             list_tool_audit,
+            list_mcp_servers,
+            register_mcp_server,
+            discover_mcp_actions,
+            list_mcp_catalog,
+            set_mcp_action_permission,
+            preview_mcp_tool_call,
+            decide_mcp_tool_call,
+            execute_mcp_tool_call,
+            invoke_mcp_read_call,
+            list_mcp_audit,
             list_extension_catalog,
             list_extension_proposals,
             create_extension_proposal,

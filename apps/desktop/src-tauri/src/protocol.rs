@@ -36,6 +36,10 @@ pub enum RuntimeOutput {
         id: String,
         code: String,
     },
+    McpResult {
+        id: String,
+        result: Value,
+    },
     Event(PhaseOneEvent),
 }
 
@@ -142,6 +146,17 @@ pub fn cancellation_request(id: &str, target_request_id: &str) -> Result<String,
     )
 }
 
+pub fn mcp_request(id: &str, method: &str, params: Value) -> Result<String, ()> {
+    if !matches!(method, "mcp.discover" | "mcp.invoke" | "mcp.cancel") {
+        return Err(());
+    }
+    request(id, method, params)
+}
+
+pub fn mcp_cancel_request(id: &str, target_request_id: &str) -> Result<String, ()> {
+    mcp_request(id, "mcp.cancel", json!({ "requestId": target_request_id }))
+}
+
 fn request(id: &str, method: &str, params: Value) -> Result<String, ()> {
     if !valid_identifier(id) {
         return Err(());
@@ -195,6 +210,15 @@ pub fn parse_runtime_output(line: &str) -> Result<RuntimeOutput, ()> {
 }
 
 fn parse_result(id: String, result: Value) -> Result<RuntimeOutput, ()> {
+    if let Some(mcp_result) = result.get("mcpResult") {
+        if !mcp_result.is_object() {
+            return Err(());
+        }
+        return Ok(RuntimeOutput::McpResult {
+            id,
+            result: mcp_result.clone(),
+        });
+    }
     if result.get("name").and_then(Value::as_str) == Some("aip-runtime") {
         let status = result.get("status").and_then(Value::as_str);
         let version = result.get("protocolVersion").and_then(Value::as_u64);
@@ -386,6 +410,22 @@ mod tests {
             "{{\"protocolVersion\":{PROTOCOL_VERSION},\"id\":\"health-test\",\"result\":{{\"name\":\"aip-runtime\",\"status\":\"ready\",\"protocolVersion\":{PROTOCOL_VERSION}}}}}"
         );
         assert!(parse_health_response(&response, "health-test").is_ok());
+    }
+
+    #[test]
+    fn mcp_responses_use_an_explicit_versioned_envelope() {
+        let output = parse_runtime_output(
+            r#"{"protocolVersion":1,"id":"mcp-test","result":{"mcpResult":{"tools":[],"resources":[],"prompts":[]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            RuntimeOutput::McpResult {
+                id: "mcp-test".into(),
+                result: json!({"tools":[],"resources":[],"prompts":[]}),
+            }
+        );
+        assert!(mcp_request("mcp-test", "runtime.shutdown", json!({})).is_err());
     }
 
     #[test]

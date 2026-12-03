@@ -2177,6 +2177,7 @@ impl ChatCoordinator {
                 drop(provider);
                 self.emit_refresh(None);
             }
+            RuntimeNotice::Output(RuntimeOutput::McpResult { .. }) => {}
             RuntimeNotice::Output(RuntimeOutput::Event(event)) => {
                 self.handle_generation_event(event)
             }

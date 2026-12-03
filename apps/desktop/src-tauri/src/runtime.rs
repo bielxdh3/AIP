@@ -11,6 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde_json::Value;
+use uuid::Uuid;
+
 #[cfg(all(target_os = "windows", not(test)))]
 use std::os::windows::io::AsRawHandle;
 #[cfg(target_os = "windows")]
@@ -29,8 +32,8 @@ use windows_sys::Win32::{
 use crate::{
     domain::{can_transition_runtime, RuntimeState, RuntimeStatus},
     protocol::{
-        health_request, parse_health_response, parse_runtime_output, shutdown_request,
-        RuntimeOutput, MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
+        health_request, mcp_cancel_request, mcp_request, parse_health_response,
+        parse_runtime_output, shutdown_request, RuntimeOutput, MAX_MESSAGE_BYTES, PROTOCOL_VERSION,
     },
 };
 
@@ -193,6 +196,45 @@ impl RuntimeController {
             .map_err(|_| "runtime_unavailable")
     }
 
+    pub fn request_mcp(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, &'static str> {
+        let request_id = Uuid::now_v7().to_string();
+        let receiver = self.subscribe();
+        let request =
+            mcp_request(&request_id, method, params).map_err(|_| "mcp_request_invalid")?;
+        self.send(request)?;
+        let deadline = Instant::now() + timeout;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                let cancel_id = Uuid::now_v7().to_string();
+                if let Ok(cancel) = mcp_cancel_request(&cancel_id, &request_id) {
+                    let _ = self.send(cancel);
+                }
+                return Err("mcp_request_timeout");
+            }
+            match receiver.recv_timeout((deadline - now).min(Duration::from_millis(100))) {
+                Ok(RuntimeNotice::Output(RuntimeOutput::McpResult { id, result }))
+                    if id == request_id =>
+                {
+                    return Ok(result);
+                }
+                Ok(RuntimeNotice::Output(RuntimeOutput::Error { id, code }))
+                    if id == request_id =>
+                {
+                    return Err(mcp_error_code(&code));
+                }
+                Ok(RuntimeNotice::Disconnected { .. }) => return Err("runtime_unavailable"),
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err("runtime_unavailable"),
+            }
+        }
+    }
+
     pub fn start(&self) {
         let mut worker = lock(&self.worker);
         if worker.as_ref().is_some_and(|handle| !handle.is_finished()) {
@@ -267,6 +309,31 @@ impl RuntimeController {
             let _ = handle.join();
         }
         *lock(&self.command_sender) = None;
+    }
+}
+
+fn mcp_error_code(code: &str) -> &'static str {
+    match code {
+        "mcp_request_invalid"
+        | "mcp_http_opt_in_required"
+        | "mcp_request_timeout"
+        | "mcp_call_cancelled"
+        | "mcp_request_limit"
+        | "mcp_request_not_found"
+        | "mcp_response_invalid"
+        | "mcp_response_oversized"
+        | "mcp_server_unavailable" => match code {
+            "mcp_request_invalid" => "mcp_request_invalid",
+            "mcp_http_opt_in_required" => "mcp_http_opt_in_required",
+            "mcp_request_timeout" => "mcp_request_timeout",
+            "mcp_call_cancelled" => "mcp_call_cancelled",
+            "mcp_request_limit" => "mcp_request_limit",
+            "mcp_request_not_found" => "mcp_request_not_found",
+            "mcp_response_invalid" => "mcp_response_invalid",
+            "mcp_response_oversized" => "mcp_response_oversized",
+            _ => "mcp_server_unavailable",
+        },
+        _ => "mcp_server_unavailable",
     }
 }
 

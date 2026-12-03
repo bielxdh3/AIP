@@ -6876,6 +6876,599 @@ function parseToolPayload<T>(
   return parsed;
 }
 
+type McpServerUi = {
+  id: string;
+  name: string;
+  transport: string;
+  enabled: boolean;
+};
+
+type McpCatalogUi = {
+  actionKind: "tool" | "resource" | "prompt";
+  actionId: string;
+  displayName: string;
+  description: string;
+  schema: unknown;
+  permissionEnabled: boolean;
+};
+
+type McpPendingUi = {
+  id: string;
+  serverId: string;
+  actionId: string;
+  displayName: string;
+  arguments: Record<string, unknown>;
+  expiresAt: number;
+};
+
+function mcpActionKey(item: Pick<McpCatalogUi, "actionKind" | "actionId">): string {
+  return `${item.actionKind}:${item.actionId}`;
+}
+
+function parseMcpServers(value: unknown): McpServerUi[] | null {
+  if (!Array.isArray(value)) return null;
+  const servers: McpServerUi[] = [];
+  for (const item of value) {
+    if (
+      typeof item !== "object" ||
+      item === null ||
+      typeof (item as Record<string, unknown>).id !== "string" ||
+      typeof (item as Record<string, unknown>).name !== "string" ||
+      typeof (item as Record<string, unknown>).transport !== "string" ||
+      typeof (item as Record<string, unknown>).enabled !== "boolean"
+    ) {
+      return null;
+    }
+    servers.push(item as McpServerUi);
+  }
+  return servers;
+}
+
+function parseMcpCatalog(value: unknown): McpCatalogUi[] | null {
+  if (!Array.isArray(value)) return null;
+  const catalog: McpCatalogUi[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) return null;
+    const candidate = item as Record<string, unknown>;
+    if (
+      !["tool", "resource", "prompt"].includes(String(candidate.actionKind)) ||
+      typeof candidate.actionId !== "string" ||
+      typeof candidate.displayName !== "string" ||
+      typeof candidate.description !== "string" ||
+      typeof candidate.permissionEnabled !== "boolean"
+    ) {
+      return null;
+    }
+    catalog.push(candidate as McpCatalogUi);
+  }
+  return catalog;
+}
+
+function mcpErrorMessage(error: unknown): string {
+  const typed = parseCognitiveError(error);
+  const code =
+    typed?.code ??
+    (typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : "operation_unavailable");
+  const messages: Record<string, string> = {
+    tools_blocked_safe_mode: "Modo seguro: chamadas MCP bloqueadas.",
+    temporary_chat_read_only: "Conversa temporária: chamadas MCP bloqueadas.",
+    mcp_permission_denied: "Esta ação MCP não está autorizada para este agente.",
+    mcp_arguments_changed: "Os argumentos mudaram; crie uma nova prévia.",
+    mcp_approval_unavailable: "A aprovação expirou ou já foi usada.",
+    mcp_http_opt_in_required: "Confirme explicitamente o transporte HTTP.",
+    mcp_endpoint_invalid: "O endereço MCP não passou na validação.",
+    mcp_request_timeout: "A chamada MCP excedeu o limite de tempo.",
+    mcp_call_cancelled: "A chamada MCP foi cancelada.",
+    mcp_response_oversized: "A resposta do servidor excede o limite permitido.",
+  };
+  return messages[code] ?? "A operação MCP não está disponível.";
+}
+
+function McpExternalTools({
+  agentId,
+  temporaryChat,
+  safeMode,
+}: {
+  agentId: string;
+  temporaryChat: boolean;
+  safeMode: boolean;
+}) {
+  const [servers, setServers] = useState<McpServerUi[]>([]);
+  const [catalog, setCatalog] = useState<McpCatalogUi[]>([]);
+  const [selectedServerId, setSelectedServerId] = useState("");
+  const [selectedActionKey, setSelectedActionKey] = useState("");
+  const [serverName, setServerName] = useState("");
+  const [transport, setTransport] = useState<"stdio" | "http">("stdio");
+  const [command, setCommand] = useState("");
+  const [argumentsText, setArgumentsText] = useState("[]");
+  const [environmentText, setEnvironmentText] = useState("{}");
+  const [endpoint, setEndpoint] = useState("");
+  const [httpOptIn, setHttpOptIn] = useState(false);
+  const [callArguments, setCallArguments] = useState("{}");
+  const [pending, setPending] = useState<McpPendingUi | null>(null);
+  const [result, setResult] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const blocked = temporaryChat || safeMode;
+
+  const loadServers = useCallback(async () => {
+    const next = parseToolPayload(
+      await invoke<unknown>("list_mcp_servers", { agentId }),
+      parseMcpServers,
+    );
+    setServers(next);
+    setSelectedServerId((current) =>
+      current && next.some((server) => server.id === current)
+        ? current
+        : (next[0]?.id ?? ""),
+    );
+  }, [agentId]);
+
+  useEffect(() => {
+    void loadServers().catch((loadError: unknown) =>
+      setError(mcpErrorMessage(loadError)),
+    );
+  }, [loadServers]);
+
+  useEffect(() => {
+    if (!selectedServerId) {
+      setCatalog([]);
+      return;
+    }
+    void invoke<unknown>("list_mcp_catalog", { agentId, serverId: selectedServerId })
+      .then((value) => {
+        const next = parseToolPayload(value, parseMcpCatalog);
+        setCatalog(next);
+        setSelectedActionKey((current) =>
+          current && next.some((item) => mcpActionKey(item) === current)
+            ? current
+            : (next[0] ? mcpActionKey(next[0]) : ""),
+        );
+      })
+      .catch((loadError: unknown) => setError(mcpErrorMessage(loadError)));
+  }, [agentId, selectedServerId]);
+
+  const selectedAction = catalog.find(
+    (item) => mcpActionKey(item) === selectedActionKey,
+  );
+
+  function parseArguments(): Record<string, unknown> {
+    const parsed: unknown = JSON.parse(callArguments);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      throw new Error("mcp_arguments_invalid");
+    }
+    return parsed as Record<string, unknown>;
+  }
+
+  async function registerServer() {
+    if (blocked) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const args: unknown = JSON.parse(argumentsText);
+      const env: unknown = JSON.parse(environmentText);
+      if (
+        !Array.isArray(args) ||
+        args.some((item) => typeof item !== "string") ||
+        typeof env !== "object" ||
+        env === null ||
+        Array.isArray(env) ||
+        Object.values(env).some((item) => typeof item !== "string")
+      ) {
+        throw new Error("mcp_server_invalid");
+      }
+      const server = parseToolPayload(
+        await invoke<unknown>("register_mcp_server", {
+          request: {
+            agentId,
+            name: serverName.trim(),
+            transport,
+            command: transport === "stdio" ? command.trim() : null,
+            args,
+            env,
+            endpoint: transport === "http" ? endpoint.trim() : null,
+            ownerHttpOptIn: transport === "http" && httpOptIn,
+            temporaryChat,
+          },
+        }),
+        (value) => parseMcpServers([value])?.[0] ?? null,
+      );
+      setSelectedServerId(server.id);
+      setServerName("");
+      await loadServers();
+    } catch (registerError: unknown) {
+      setError(mcpErrorMessage(registerError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function discover() {
+    if (blocked || !selectedServerId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = parseToolPayload(
+        await invoke<unknown>("discover_mcp_actions", {
+          agentId,
+          serverId: selectedServerId,
+          temporaryChat,
+        }),
+        parseMcpCatalog,
+      );
+      setCatalog(next);
+      setSelectedActionKey((current) =>
+        current && next.some((item) => mcpActionKey(item) === current)
+          ? current
+          : (next[0] ? mcpActionKey(next[0]) : ""),
+      );
+      setPending(null);
+    } catch (discoverError: unknown) {
+      setError(mcpErrorMessage(discoverError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function setPermission(item: McpCatalogUi, enabled: boolean) {
+    if (blocked || !selectedServerId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await invoke("set_mcp_action_permission", {
+        request: {
+          agentId,
+          serverId: selectedServerId,
+          actionKind: item.actionKind,
+          actionId: item.actionId,
+          enabled,
+          temporaryChat,
+        },
+      });
+      setCatalog((current) =>
+        current.map((entry) =>
+          entry.actionKind === item.actionKind && entry.actionId === item.actionId
+            ? { ...entry, permissionEnabled: enabled }
+            : entry,
+        ),
+      );
+      if (enabled) setSelectedActionKey(mcpActionKey(item));
+    } catch (permissionError: unknown) {
+      setError(mcpErrorMessage(permissionError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function previewTool() {
+    if (blocked || !selectedServerId || !selectedAction) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await invoke<McpPendingUi>("preview_mcp_tool_call", {
+        request: {
+          agentId,
+          serverId: selectedServerId,
+          actionId: selectedAction.actionId,
+          arguments: parseArguments(),
+          temporaryChat,
+        },
+      });
+      setPending(next);
+      setResult(null);
+    } catch (previewError: unknown) {
+      setError(mcpErrorMessage(previewError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function invokeRead() {
+    if (
+      blocked ||
+      !selectedServerId ||
+      !selectedAction ||
+      selectedAction.actionKind === "tool"
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      setResult(
+        await invoke<unknown>("invoke_mcp_read_call", {
+          request: {
+            agentId,
+            serverId: selectedServerId,
+            actionKind: selectedAction.actionKind,
+            actionId: selectedAction.actionId,
+            arguments: parseArguments(),
+            temporaryChat,
+          },
+        }),
+      );
+    } catch (callError: unknown) {
+      setError(mcpErrorMessage(callError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function approveAndExecute() {
+    if (blocked || !pending) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await invoke("decide_mcp_tool_call", {
+        request: {
+          agentId,
+          pendingId: pending.id,
+          arguments: pending.arguments,
+          approved: true,
+          temporaryChat,
+        },
+      });
+      const output = await invoke<unknown>("execute_mcp_tool_call", {
+        agentId,
+        pendingId: pending.id,
+        temporaryChat,
+      });
+      setResult(output);
+      setPending(null);
+    } catch (callError: unknown) {
+      setError(mcpErrorMessage(callError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function rejectPending() {
+    if (!pending) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await invoke("decide_mcp_tool_call", {
+        request: {
+          agentId,
+          pendingId: pending.id,
+          arguments: pending.arguments,
+          approved: false,
+          temporaryChat,
+        },
+      });
+      setPending(null);
+    } catch (rejectError: unknown) {
+      setError(mcpErrorMessage(rejectError));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="settings-card" aria-labelledby="mcp-external-tools-title">
+      <h4 id="mcp-external-tools-title">Servidores MCP externos</h4>
+      <p>
+        As ações descobertas são dados não confiáveis. Cada agente começa sem
+        permissões; ferramentas sempre exibem os argumentos exatos antes da
+        aprovação.
+      </p>
+      {temporaryChat ? (
+        <p role="alert">Conversa temporária: chamadas MCP bloqueadas.</p>
+      ) : null}
+      {safeMode ? <p role="alert">Modo seguro: chamadas MCP bloqueadas.</p> : null}
+      {error ? <p role="alert">{error}</p> : null}
+      <fieldset disabled={busy || blocked}>
+        <legend>Registrar servidor</legend>
+        <label>
+          Nome do servidor
+          <input
+            value={serverName}
+            onChange={(event) => setServerName(event.target.value)}
+            autoComplete="off"
+          />
+        </label>
+        <label>
+          Transporte
+          <select
+            value={transport}
+            onChange={(event) => setTransport(event.target.value as "stdio" | "http")}
+          >
+            <option value="stdio">Processo local (stdio)</option>
+            <option value="http">MCP HTTP</option>
+          </select>
+        </label>
+        {transport === "stdio" ? (
+          <>
+            <label>
+              Comando local
+              <input
+                value={command}
+                onChange={(event) => setCommand(event.target.value)}
+                autoComplete="off"
+              />
+            </label>
+            <label>
+              Argumentos do processo (JSON)
+              <textarea
+                value={argumentsText}
+                onChange={(event) => setArgumentsText(event.target.value)}
+                spellCheck={false}
+              />
+            </label>
+            <label>
+              Variáveis do processo (JSON)
+              <textarea
+                value={environmentText}
+                onChange={(event) => setEnvironmentText(event.target.value)}
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </label>
+            <p>Valores de ambiente ficam fora da auditoria MCP.</p>
+          </>
+        ) : (
+          <>
+            <label>
+              Endereço HTTPS ou HTTP local
+              <input
+                value={endpoint}
+                onChange={(event) => setEndpoint(event.target.value)}
+                autoComplete="off"
+                inputMode="url"
+              />
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                checked={httpOptIn}
+                onChange={(event) => setHttpOptIn(event.target.checked)}
+              />
+              Confirmo e permito explicitamente o transporte HTTP/HTTPS.
+            </label>
+          </>
+        )}
+        <button type="button" onClick={() => void registerServer()}>
+          Registrar servidor
+        </button>
+      </fieldset>
+      <div className="message-actions">
+        <label>
+          Servidor
+          <select
+            value={selectedServerId}
+            onChange={(event) => {
+              setSelectedServerId(event.target.value);
+              setPending(null);
+              setResult(null);
+            }}
+            disabled={busy}
+          >
+            <option value="">Selecione um servidor</option>
+            {servers.map((server) => (
+              <option key={server.id} value={server.id}>
+                {server.name} · {server.transport}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          onClick={() => void discover()}
+          disabled={busy || blocked || !selectedServerId}
+        >
+          Descobrir ferramentas, recursos e prompts
+        </button>
+      </div>
+      {catalog.length > 0 ? (
+        <fieldset disabled={busy || blocked}>
+          <legend>Permissões por ação para este agente</legend>
+          <ul>
+            {catalog.map((item) => (
+              <li key={`${item.actionKind}:${item.actionId}`}>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={item.permissionEnabled}
+                    onChange={(event) =>
+                      void setPermission(item, event.target.checked)
+                    }
+                  />
+                  <strong>{item.displayName}</strong> ({item.actionKind})
+                </label>
+                {item.actionKind === "tool" ? (
+                  <span> — toda chamada exige aprovação exata dos argumentos</span>
+                ) : null}
+                {item.description ? (
+                  <p>
+                    Descrição recebida do servidor (não é permissão): {item.description}
+                  </p>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </fieldset>
+      ) : null}
+      {selectedAction ? (
+        <fieldset disabled={busy || blocked || !selectedAction.permissionEnabled}>
+          <legend>Chamada supervisionada</legend>
+          <label>
+            Argumentos JSON
+            <textarea
+              value={callArguments}
+              onChange={(event) => {
+                setCallArguments(event.target.value);
+                setPending(null);
+              }}
+              spellCheck={false}
+            />
+          </label>
+          <label>
+            Ação
+            <select
+              value={selectedActionKey}
+              onChange={(event) => {
+                setSelectedActionKey(event.target.value);
+                setPending(null);
+                setResult(null);
+              }}
+            >
+              {catalog
+                .filter((item) => item.permissionEnabled)
+                .map((item) => (
+                  <option key={`${item.actionKind}:${item.actionId}`} value={mcpActionKey(item)}>
+                    {item.displayName} · {item.actionKind}
+                  </option>
+                ))}
+            </select>
+          </label>
+          {selectedAction.actionKind === "tool" ? (
+            <button type="button" onClick={() => void previewTool()}>
+              Pré-visualizar argumentos da ferramenta
+            </button>
+          ) : (
+            <button type="button" onClick={() => void invokeRead()}>
+              Executar chamada autorizada
+            </button>
+          )}
+        </fieldset>
+      ) : catalog.some((item) => item.permissionEnabled) ? null : (
+        <p role="status">Nenhuma permissão ativa para este agente.</p>
+      )}
+      {pending ? (
+        <section aria-label="Aprovação exata da ferramenta">
+          <h5>Aprovar exatamente estes argumentos?</h5>
+          <p>{pending.displayName}</p>
+          <pre>{JSON.stringify(pending.arguments, null, 2)}</pre>
+          <button
+            type="button"
+            onClick={() => void approveAndExecute()}
+            disabled={busy || blocked}
+          >
+            Aprovar e executar
+          </button>
+          <button type="button" onClick={() => void rejectPending()} disabled={busy}>
+            Rejeitar
+          </button>
+        </section>
+      ) : null}
+      {result !== null ? (
+        <section aria-label="Resultado MCP não confiável">
+          <h5>Resultado do servidor (conteúdo não confiável)</h5>
+          <pre>{JSON.stringify(result, null, 2)}</pre>
+        </section>
+      ) : null}
+    </section>
+  );
+}
+
 export function ToolControls({
   agentId,
   temporaryChat,
@@ -7199,6 +7792,11 @@ export function ToolControls({
         host somente após prévia, aprovação e segunda confirmação; calendário e
         mensagens continuam mocks provider-neutral.
       </p>
+      <McpExternalTools
+        agentId={agentId}
+        temporaryChat={temporaryChat}
+        safeMode={safeMode}
+      />
       {temporaryChat ? (
         <p role="alert">Conversa temporária: ferramentas bloqueadas.</p>
       ) : null}

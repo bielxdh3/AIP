@@ -122,3 +122,17 @@ compensation/audit records, temporary-chat rejection, and safe-mode rejection.
 Live provider behavior and packaged-Windows runtime tests remain deferred when
 the environment cannot spawn the required processes; this checkpoint does not
 claim those validations.
+
+## External MCP tools checkpoint
+
+The issue #81 integration uses the official MCP Python SDK through typed methods on the
+existing versioned Rust/Python stdio contract. Rust owns registered server configuration,
+catalog persistence, per-agent/per-action permissions, exact-argument tool approval, safe-mode
+and temporary-chat gates, and payload-free audit. Every discovered action starts denied;
+server descriptions, annotations, schemas, resource contents, and prompt text remain untrusted
+display/result data.
+
+Local stdio servers and Streamable HTTP/HTTPS are supported. Network transport requires an
+explicit Owner opt-in. Requests, discovery, concurrency, and response payloads are bounded;
+timeout and cancellation paths are part of the MCP runtime contract. This extension does not
+add a Python listener or change SQLite, Ollama, or conversation ownership boundaries.
