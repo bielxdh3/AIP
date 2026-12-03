@@ -4055,6 +4055,7 @@ mod conversation_command_tests {
             synthesis_model_ref: Some("fixture:tts-v1".into()),
             input_device_ref: Some("fixture:microphone-1".into()),
             output_device_ref: Some("fixture:speaker-1".into()),
+            voice_enabled: true,
             idempotency_key: "command-voice-settings".into(),
             temporary_chat: false,
         };

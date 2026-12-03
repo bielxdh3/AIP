@@ -16,6 +16,14 @@ provider-neutral STT/TTS/wake-word argv paths, and guarded Portuguese Tauri cont
 Supported-device/provider availability, packaged/manual hardware checks, quality, and human
 Owner validation remain open.
 
+The chat surface now has an explicit per-agent voice switch that defaults off. When enabled
+outside temporary chat and safe mode, the Owner can request one bounded local transcription into
+the editable draft or synthesize a completed agent response through the registered local provider.
+Only the existing Send action persists transcribed text as a conversation message; failed voice
+operations leave the text conversation available. This slice adds no speech model or runtime
+bundle, so first-party model licensing, download size, and clean-install expectations remain a
+future roadmap decision.
+
 The implementation remains standalone, local-first, Owner-scoped, and limited to the two
 seeded agents. It does not add remote access, cloud processing, autonomous conversations,
 voice uploads, or Phase 9 tools.
@@ -26,7 +34,7 @@ Rust and SQLite own voice state. Migration `0015_phase8_voice.sql` creates:
 
 - `agent_voice_settings`, one Owner-scoped row per seeded agent, with schema version `1`,
   immutable base voice `aip-base-v1`, optional local model/device references, consent state,
-  and timestamps;
+  a `voice_enabled` flag defaulting to false (migration `0031_voice_enabled.sql`), and timestamps;
 - `voice_mutation_events`, bounded idempotency records for settings and custom-voice
   consent changes.
 
@@ -55,8 +63,9 @@ The registered Tauri commands are:
 - `classify_voice_emotion`.
 
 The TypeScript contracts preserve fixture parsers and add explicit runtime request/result/status
-types. The Portuguese `VoiceControls` panel exposes clearly labeled fixture checks and
-on-demand local actions without making text chat depend on voice availability.
+types. The Portuguese `VoiceControls` panel exposes the persisted voice switch, clearly labeled
+fixture checks, and on-demand local actions. Chat sends transcribed draft text only through the
+existing conversation command and never stores a separate transcript or raw-audio record.
 Runtime examples use `local:wavein:0`, `local:waveout:0`, `local:stt:provider`, and
 `local:tts:provider`. Native enumeration returns bounded stable device records when Windows
 hardware is available; missing hardware/providers remain explicit degraded states.
@@ -67,7 +76,8 @@ hardware is available; missing hardware/providers remain explicit degraded state
   boundary checks both the request flag and active temporary-chat state.
 - Silent and suspended agents fail closed for voice settings/consent mutations. Wake-word
   handling returns ignored/degraded metadata and never activates a listener. Voice-muted
-  synthesis returns a muted result with text fallback.
+  synthesis returns a muted result with text fallback. Disabled voice defaults off for existing
+  and new agents and rejects local capture/playback before device or provider access.
 - On-demand capture/playback uses bounded in-memory Windows wave adapters and a local,
   provider-neutral argv path only; there is no background listener. Device loss, cancellation,
   timeout, and model absence degrade safely. Raw audio persistence,

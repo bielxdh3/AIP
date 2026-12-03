@@ -15,6 +15,7 @@ import {
   parseScreenVisionProviderStatus,
   parseVoiceDevice,
   parseVoiceProviderStatus,
+  parseVoiceSettings,
 } from "@aip/contracts";
 import type {
   AppSnapshot,
@@ -69,6 +70,7 @@ import type {
   VoiceDevice,
   VoiceSettingsRequest,
   VoiceCaptureRuntimeRequest,
+  VoiceSynthesisRuntimeRequest,
   VoiceOperationCancellationRequest,
   VoiceRuntimeSynthesisResult,
   VoiceRuntimeTranscriptionResult,
@@ -1240,6 +1242,9 @@ function MessageItem({
   message,
   onRegenerate,
   onEdit,
+  onSpeak,
+  speakLabel = "Ouvir resposta",
+  speakDisabled = false,
   cancellationRequested = false,
   variants = [],
   onSelectVariant,
@@ -1249,6 +1254,9 @@ function MessageItem({
   message: ConversationMessage;
   onRegenerate: (message: ConversationMessage, modelRef?: string) => void;
   onEdit: (message: ConversationMessage, content: string) => void;
+  onSpeak?: (message: ConversationMessage) => void;
+  speakLabel?: string;
+  speakDisabled?: boolean;
   cancellationRequested?: boolean;
   variants?: Array<{ id: string; branchId: string; active: boolean }>;
   onSelectVariant?: (id: string) => void;
@@ -1263,6 +1271,7 @@ function MessageItem({
     message.author === "agent" &&
     message.status !== "pending" &&
     message.status !== "streaming";
+  const speakable = message.author === "agent" && message.status === "complete";
   const pendingAssistant =
     message.author === "agent" &&
     (message.status === "pending" || message.status === "streaming");
@@ -1312,6 +1321,16 @@ function MessageItem({
       ) : null}
       {!pendingAssistant ? (
         <div className="message-actions">
+          {speakable && onSpeak !== undefined ? (
+            <button
+              type="button"
+              aria-label={speakLabel}
+              disabled={speakDisabled}
+              onClick={() => onSpeak(message)}
+            >
+              Ouvir
+            </button>
+          ) : null}
           <button
             type="button"
             aria-label={
@@ -1418,20 +1437,29 @@ function MessageItem({
 export function ConversationSurface({
   agentId,
   temporary,
+  safeMode = false,
   onToggleTemporary,
   refreshRevision = 0,
   onActiveConversationChange,
 }: {
   agentId: string;
   temporary: boolean;
+  safeMode?: boolean;
   onToggleTemporary?: () => void;
   refreshRevision?: number;
   onActiveConversationChange?: (conversationId: string) => void;
 }) {
   const { phase, error, load } = usePhaseOne(agentId, temporary);
   const [modelPreferences] = useModelPreferences();
+  const [voiceSettings, setVoiceSettings] = useState<VoiceSettings | null>(
+    null,
+  );
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceOperationId, setVoiceOperationId] = useState<string | null>(null);
+  const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [showLegacyBranchPicker] = useState(false);
   const sendInFlightRef = useRef(false);
   const [cancellingRequestId, setCancellingRequestId] = useState<string | null>(
@@ -1454,6 +1482,24 @@ export function ConversationSurface({
   );
   const [heartbeatStalled, setHeartbeatStalled] = useState(false);
   const heartbeatLatencyRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (temporary || safeMode) {
+      setVoiceSettings(null);
+      return;
+    }
+    let disposed = false;
+    void invoke<unknown>("get_voice_settings", { agentId })
+      .then((value) => {
+        if (!disposed) setVoiceSettings(parseVoiceSettings(value));
+      })
+      .catch(() => {
+        if (!disposed) setVoiceSettings(null);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [agentId, safeMode, temporary]);
 
   useEffect(() => {
     if (refreshRevision > 0) void load();
@@ -1581,11 +1627,14 @@ export function ConversationSurface({
   const canSend =
     canSendConversationMessage(currentPhase) && !providerUnavailable;
   const canDraft = canDraftConversationMessage(currentPhase);
+  const canUseVoice =
+    voiceSettings?.voiceEnabled === true && !temporary && !safeMode;
   const routingPolicy = routingPolicyPayload(modelPreferences);
 
   async function send() {
     const content = draft.trim();
-    if (!content || busy || sendInFlightRef.current || !canSend) return;
+    if (!content || busy || voiceBusy || sendInFlightRef.current || !canSend)
+      return;
     sendInFlightRef.current = true;
     followsBottomRef.current = true;
     setBusy(true);
@@ -1608,6 +1657,106 @@ export function ConversationSurface({
     } finally {
       setBusy(false);
       sendInFlightRef.current = false;
+    }
+  }
+
+  async function transcribeToDraft() {
+    if (!canUseVoice || busy || voiceBusy || request !== null) return;
+    const operationId = crypto.randomUUID();
+    setVoiceOperationId(operationId);
+    setVoiceBusy(true);
+    setVoiceStatus("Capturando fala localmente. Você pode cancelar a qualquer momento.");
+    setVoiceError(null);
+    try {
+      const result = await invoke<VoiceRuntimeTranscriptionResult>(
+        "transcribe_voice_local",
+        {
+          agentId,
+          operationId,
+          idempotencyKey: operationId,
+          durationMs: 30_000,
+          temporaryChat: false,
+        } satisfies VoiceCaptureRuntimeRequest,
+      );
+      if (result.status === "completed" && result.text?.trim()) {
+        setDraft(result.text.trim());
+        setVoiceStatus("Transcrição pronta. Revise o rascunho antes de enviar.");
+      } else if (result.status === "cancelled") {
+        setVoiceStatus("Captura de voz cancelada. O rascunho foi preservado.");
+      } else {
+        setVoiceStatus(null);
+        setVoiceError(
+          voiceErrorCopy[result.code ?? ""] ||
+            "A operação de voz falhou. O rascunho e o histórico foram preservados.",
+        );
+      }
+    } catch (cause) {
+      setVoiceStatus(null);
+      setVoiceError(
+        voiceErrorCopy[String(cause)] ||
+          "A operação de voz falhou. O rascunho e o histórico foram preservados.",
+      );
+    } finally {
+      setVoiceBusy(false);
+      setVoiceOperationId(null);
+    }
+  }
+
+  async function speakMessage(message: ConversationMessage) {
+    if (!canUseVoice || busy || voiceBusy || request !== null) return;
+    if (new TextEncoder().encode(message.content).byteLength > 4_096) {
+      setVoiceStatus(null);
+      setVoiceError(
+        "Esta resposta excede o limite da fala local. O texto permanece disponível.",
+      );
+      return;
+    }
+    const operationId = crypto.randomUUID();
+    setVoiceOperationId(operationId);
+    setVoiceBusy(true);
+    setVoiceStatus("Gerando fala localmente.");
+    setVoiceError(null);
+    try {
+      const result = await invoke<VoiceRuntimeSynthesisResult>(
+        "synthesize_voice_local",
+        {
+          agentId,
+          operationId,
+          idempotencyKey: operationId,
+          text: message.content,
+          temporaryChat: false,
+        } satisfies VoiceSynthesisRuntimeRequest,
+      );
+      if (result.status === "completed") {
+        setVoiceStatus("Resposta falada localmente.");
+      } else {
+        setVoiceStatus(null);
+        setVoiceError(
+          voiceErrorCopy[result.code ?? ""] ||
+            "A síntese local falhou. A resposta de texto permanece disponível.",
+        );
+      }
+    } catch (cause) {
+      setVoiceStatus(null);
+      setVoiceError(
+        voiceErrorCopy[String(cause)] ||
+          "A síntese local falhou. A resposta de texto permanece disponível.",
+      );
+    } finally {
+      setVoiceBusy(false);
+      setVoiceOperationId(null);
+    }
+  }
+
+  async function cancelVoiceOperation() {
+    if (voiceOperationId === null) return;
+    try {
+      await invoke<boolean>("cancel_voice_operation", {
+        agentId,
+        operationId: voiceOperationId,
+      } satisfies VoiceOperationCancellationRequest);
+    } catch {
+      setVoiceError("Não foi possível cancelar a operação de voz local.");
     }
   }
 
@@ -1778,6 +1927,9 @@ export function ConversationSurface({
                 void regenerate(message, modelRef)
               }
               onEdit={(message, content) => void edit(message, content)}
+              onSpeak={canUseVoice ? (message) => void speakMessage(message) : undefined}
+              speakLabel="Ouvir resposta"
+              speakDisabled={voiceBusy || busy || request !== null}
               cancellationRequested={
                 request?.assistantMessageId === message.id &&
                 request.cancellationRequested
@@ -1827,13 +1979,33 @@ export function ConversationSurface({
               são apagados ao encerrar.
             </p>
           ) : null}
+          {voiceStatus ? (
+            <span className="voice-chat-status" role="status" aria-live="polite">
+              {voiceStatus}
+            </span>
+          ) : null}
+          {voiceError ? (
+            <span className="voice-chat-error" role="alert">
+              {voiceError}
+            </span>
+          ) : null}
+          {voiceBusy && voiceOperationId !== null ? (
+            <button
+              type="button"
+              className="voice-chat-cancel"
+              aria-label="Cancelar operação de voz"
+              onClick={() => void cancelVoiceOperation()}
+            >
+              Cancelar voz
+            </button>
+          ) : null}
         </div>
         <div className="composer-input-shell">
           <textarea
             value={draft}
             maxLength={16_384}
             placeholder={blocked ?? `Escreva para ${phase.agent.name}`}
-            disabled={!canDraft || busy}
+            disabled={!canDraft || busy || voiceBusy}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.shiftKey) {
@@ -1847,7 +2019,23 @@ export function ConversationSurface({
           <span className="composer-helper">
             {blocked ?? "Enter envia · Shift+Enter cria uma linha"}
           </span>
-          <div className="composer-actions" aria-label="Controles da mensagem">
+          <div
+            className={`composer-actions${canUseVoice ? " voice-enabled" : ""}`}
+            aria-label="Controles da mensagem"
+          >
+            {canUseVoice ? (
+              <button
+                type="button"
+                className="composer-voice-action"
+                aria-label={`Falar para ${currentPhase.agent.name}`}
+                title={`Falar para ${currentPhase.agent.name}`}
+                aria-busy={voiceBusy}
+                disabled={!canDraft || busy || voiceBusy || request !== null}
+                onClick={() => void transcribeToDraft()}
+              >
+                Falar
+              </button>
+            ) : null}
             <ModelPicker
               label="Modelo"
               ariaLabel="Selecionar modelo"
@@ -1884,7 +2072,7 @@ export function ConversationSurface({
               title={request === null ? "Enviar" : "Parar"}
               disabled={
                 request === null
-                  ? !canSend || !draft.trim() || busy
+                  ? !canSend || !draft.trim() || busy || voiceBusy
                   : !canRequestCancellation(request, cancellingRequestId)
               }
               onClick={() =>
@@ -3791,6 +3979,8 @@ export function AgentStateControls({ agentId }: { agentId: string }) {
 const voiceErrorCopy: Record<string, string> = {
   operation_unavailable:
     "Voz local indisponível; a conversa de texto continua disponível.",
+  voice_disabled:
+    "A voz local está desativada; a conversa de texto continua disponível.",
   conversation_temporary_blocked:
     "A conversa temporária não pode salvar configurações ou consentimento de voz.",
   voice_blocked_silent: "O modo silencioso bloqueia alterações de voz.",
@@ -3806,6 +3996,9 @@ const voiceErrorCopy: Record<string, string> = {
 function voiceAvailabilityCopy(settings: VoiceSettings): string {
   if (settings.voiceMuted) {
     return "Modo sem voz: nenhuma saída audível será produzida; a conversa de texto continua disponível.";
+  }
+  if (!settings.voiceEnabled) {
+    return "Voz local desativada. Ative para usar captura e síntese sob demanda; a conversa de texto continua disponível.";
   }
   if (
     settings.inputDeviceRef === null ||
@@ -3831,6 +4024,7 @@ export function VoiceControls({
   safeMode?: boolean;
 }) {
   const [settings, setSettings] = useState<VoiceSettings | null>(null);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [recognitionModelRef, setRecognitionModelRef] = useState("");
   const [synthesisModelRef, setSynthesisModelRef] = useState("");
   const [inputDeviceRef, setInputDeviceRef] = useState("");
@@ -3856,6 +4050,7 @@ export function VoiceControls({
         agentId,
       });
       setSettings(next);
+      setVoiceEnabled(next.voiceEnabled);
       setRecognitionModelRef(next.recognitionModelRef ?? "");
       setSynthesisModelRef(next.synthesisModelRef ?? "");
       setInputDeviceRef(next.inputDeviceRef ?? "");
@@ -3961,6 +4156,7 @@ export function VoiceControls({
     try {
       const request: VoiceSettingsRequest = {
         agentId,
+        voiceEnabled,
         recognitionModelRef: recognitionModelRef || null,
         synthesisModelRef: synthesisModelRef || null,
         inputDeviceRef: inputDeviceRef || null,
@@ -4176,6 +4372,15 @@ export function VoiceControls({
         <h3>Status</h3>
         <strong>Voz local</strong>
         <p>{voiceAvailabilityCopy(settings)}</p>
+        <label className="voice-enabled-toggle">
+          <input
+            type="checkbox"
+            checked={voiceEnabled}
+            disabled={blocked || busy}
+            onChange={(event) => setVoiceEnabled(event.target.checked)}
+          />
+          Ativar voz local sob demanda
+        </label>
       </div>
       {temporaryChat ? (
         <p role="status">
@@ -4433,7 +4638,7 @@ export function VoiceControls({
         disabled={blocked || busy}
         onClick={() => void saveSettings()}
       >
-        Salvar referências locais
+        Salvar configuração de voz
       </button>
       <button
         type="button"
@@ -4452,21 +4657,21 @@ export function VoiceControls({
       <p>Operações reais sob demanda (Windows, somente referências locais):</p>
       <button
         type="button"
-        disabled={blocked || busy}
+        disabled={blocked || busy || !settings.voiceEnabled}
         onClick={() => void runLocalCapture("transcription")}
       >
         Capturar e transcrever localmente
       </button>
       <button
         type="button"
-        disabled={blocked || busy}
+        disabled={blocked || busy || !settings.voiceEnabled}
         onClick={() => void runLocalSynthesis()}
       >
         Sintetizar localmente
       </button>
       <button
         type="button"
-        disabled={blocked || busy}
+        disabled={blocked || busy || !settings.voiceEnabled}
         onClick={() => void runLocalCapture("wake_word")}
       >
         Verificar wake-word localmente
@@ -12413,6 +12618,7 @@ function App() {
             key={`${activeAgentId}-${conversationRevision}-${temporaryChat}`}
             agentId={activeAgentId}
             temporary={temporaryChat}
+          safeMode={snapshot?.safeMode ?? true}
             refreshRevision={conversationNavigationRevision}
             onActiveConversationChange={syncActiveConversation}
             onToggleTemporary={() => void toggleTemporaryChat()}

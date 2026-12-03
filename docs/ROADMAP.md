@@ -237,6 +237,11 @@ Missing devices/models degrade to text fallback; no cloud path, raw-audio persis
 listener exists. Hardware quality, packaged restart behavior, and manual Owner validation remain
 pending.
 
+Issue #27 adds an opt-in chat entry point over those existing adapters: voice is disabled by
+default per agent, capture fills an editable draft, and speech output is an explicit action on a
+completed response. It does not add or bundle first-party speech models; the clean-install offline
+model target below remains open.
+
 Reserved validation covers real audio devices and speech models, packaged Windows
 behavior, and subjective voice quality. The checkpoint keeps captured PCM only in bounded
 memory and has no raw-audio persistence, upload/network path, real-person cloning, or hidden

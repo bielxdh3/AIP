@@ -55,6 +55,7 @@ pub struct VoiceSettings {
     pub input_device_ref: Option<String>,
     pub output_device_ref: Option<String>,
     pub mode: String,
+    pub voice_enabled: bool,
     pub voice_muted: bool,
     pub silent: bool,
     pub suspended: bool,
@@ -200,6 +201,7 @@ pub struct VoiceSettingsRequest {
     pub synthesis_model_ref: Option<String>,
     pub input_device_ref: Option<String>,
     pub output_device_ref: Option<String>,
+    pub voice_enabled: bool,
     pub idempotency_key: String,
     pub temporary_chat: bool,
 }
@@ -853,20 +855,11 @@ impl VoiceRuntime {
         cancelled: &AtomicBool,
     ) -> Result<VoiceRuntimeWakeWordResult, DatabaseError> {
         let result: Result<VoiceRuntimeWakeWordResult, DatabaseError> = (|| {
-            let settings = database.voice_settings(&request.agent_id)?;
-            if settings.suspended {
+            if let Some(code) = voice_runtime_block_code(request, database)? {
                 return Ok(runtime_wake_degraded(
                     &request.operation_id,
                     provider_ref.clone(),
-                    "voice_blocked_suspended",
-                    duration_ms,
-                ));
-            }
-            if settings.silent {
-                return Ok(runtime_wake_degraded(
-                    &request.operation_id,
-                    provider_ref.clone(),
-                    "voice_blocked_silent",
+                    code,
                     duration_ms,
                 ));
             }
@@ -1280,6 +1273,7 @@ impl Database {
             "synthesisModelRef": synthesis_model_ref,
             "inputDeviceRef": input_device_ref,
             "outputDeviceRef": output_device_ref,
+            "voiceEnabled": request.voice_enabled,
         }))
         .map_err(|_| DatabaseError::Unavailable)?;
         let mut connection = self.open()?;
@@ -1300,13 +1294,15 @@ impl Database {
         transaction.execute(
             "UPDATE agent_voice_settings
              SET recognition_model_ref = ?1, synthesis_model_ref = ?2,
-                 input_device_ref = ?3, output_device_ref = ?4, updated_at = ?5
-             WHERE agent_id = ?6 AND owner_user_id = ?7",
+                 input_device_ref = ?3, output_device_ref = ?4,
+                 voice_enabled = ?5, updated_at = ?6
+             WHERE agent_id = ?7 AND owner_user_id = ?8",
             params![
                 recognition_model_ref,
                 synthesis_model_ref,
                 input_device_ref,
                 output_device_ref,
+                request.voice_enabled,
                 now,
                 request.agent_id,
                 owner_id,
@@ -1570,6 +1566,9 @@ fn voice_runtime_block_code(
     database: &Database,
 ) -> Result<Option<&'static str>, DatabaseError> {
     let settings = database.voice_settings(&request.agent_id)?;
+    if !settings.voice_enabled {
+        return Ok(Some("voice_disabled"));
+    }
     if settings.suspended {
         return Ok(Some("voice_blocked_suspended"));
     }
@@ -2280,7 +2279,7 @@ fn voice_settings_sql() -> &'static str {
     "SELECT s.agent_id, s.schema_version, s.base_voice_id, s.custom_voice_ref,
             s.custom_voice_consent, s.recognition_model_ref, s.synthesis_model_ref,
             s.input_device_ref, s.output_device_ref, s.updated_at,
-            state.mode, state.suspended
+            state.mode, state.suspended, s.voice_enabled
      FROM agent_voice_settings s
      JOIN agent_simulated_states state ON state.agent_id = s.agent_id
      WHERE s.agent_id = ?1"
@@ -2315,6 +2314,7 @@ fn map_voice_settings(row: &rusqlite::Row<'_>) -> rusqlite::Result<VoiceSettings
         input_device_ref: row.get(7)?,
         output_device_ref: row.get(8)?,
         mode: mode.clone(),
+        voice_enabled: row.get(12)?,
         voice_muted: mode == "voice_muted",
         silent: mode == "silent",
         suspended: row.get(11)?,
@@ -2563,6 +2563,7 @@ mod tests {
             synthesis_model_ref: Some("fixture:tts-v1".into()),
             input_device_ref: Some("fixture:microphone-1".into()),
             output_device_ref: Some("fixture:speaker-1".into()),
+            voice_enabled: false,
             idempotency_key: key.into(),
             temporary_chat: false,
         }
@@ -2582,6 +2583,119 @@ mod tests {
             bounded_capture_duration(MAX_VOICE_CAPTURE_DURATION_MS + 1),
             Err(DatabaseError::Cognitive("voice_capture_limit"))
         );
+    }
+
+    #[test]
+    fn voice_is_disabled_by_default_and_degrades_without_persisting_audio_or_transcripts() {
+        let path = test_path();
+        let database = Database::initialize(&path).unwrap();
+        let settings = database.voice_settings(ASTRA_ID).unwrap();
+        assert_eq!(
+            serde_json::to_value(settings).unwrap()["voiceEnabled"],
+            false
+        );
+
+        let runtime = VoiceRuntime::new();
+        let transcription = runtime
+            .transcribe(
+                &database,
+                VoiceCaptureRequest {
+                    agent_id: ASTRA_ID.into(),
+                    operation_id: "disabled-stt".into(),
+                    idempotency_key: "disabled-stt".into(),
+                    duration_ms: 1_000,
+                    temporary_chat: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(transcription.status, "degraded");
+        assert_eq!(transcription.code.as_deref(), Some("voice_disabled"));
+        assert!(transcription.text.is_none());
+        assert!(transcription.text_chat_fallback);
+        assert!(!transcription.raw_audio_persisted);
+
+        let wake_word = runtime
+            .detect_wake_word(
+                &database,
+                VoiceCaptureRequest {
+                    agent_id: ASTRA_ID.into(),
+                    operation_id: "disabled-wake-word".into(),
+                    idempotency_key: "disabled-wake-word".into(),
+                    duration_ms: 1_000,
+                    temporary_chat: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(wake_word.status, "degraded");
+        assert_eq!(wake_word.code.as_deref(), Some("voice_disabled"));
+        assert!(!wake_word.detected);
+        assert!(!wake_word.listener_active);
+
+        let synthesis = runtime
+            .synthesize(
+                &database,
+                VoiceSynthesisRuntimeRequest {
+                    agent_id: ASTRA_ID.into(),
+                    operation_id: "disabled-tts".into(),
+                    idempotency_key: "disabled-tts".into(),
+                    text: "Resposta de texto preservada".into(),
+                    temporary_chat: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(synthesis.status, "degraded");
+        assert_eq!(synthesis.code.as_deref(), Some("voice_disabled"));
+        assert!(synthesis.text_chat_fallback);
+        assert!(!synthesis.raw_audio_persisted);
+
+        let connection = database.open().unwrap();
+        let columns = connection
+            .prepare("PRAGMA table_info(voice_operation_records)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(!columns
+            .iter()
+            .any(|name| { matches!(name.as_str(), "audio" | "pcm" | "text" | "transcript") }));
+        let audio_tables: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE '%audio%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(audio_tables, 0);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn voice_enablement_is_persisted_per_agent() {
+        let path = test_path();
+        let database = Database::initialize(&path).unwrap();
+        let mut request = json!({
+            "agentId": ASTRA_ID,
+            "recognitionModelRef": "fixture:stt-v1",
+            "synthesisModelRef": "fixture:tts-v1",
+            "inputDeviceRef": "fixture:microphone-1",
+            "outputDeviceRef": "fixture:speaker-1",
+            "idempotencyKey": "enable-voice",
+            "temporaryChat": false,
+        });
+        request["voiceEnabled"] = json!(true);
+        let request = serde_json::from_value(request).unwrap();
+        let settings = database.update_voice_settings(request).unwrap();
+        assert_eq!(
+            serde_json::to_value(settings).unwrap()["voiceEnabled"],
+            true
+        );
+        assert_eq!(
+            serde_json::to_value(database.voice_settings(LUMA_ID).unwrap()).unwrap()
+                ["voiceEnabled"],
+            false
+        );
+        cleanup(&path);
     }
 
     #[test]
@@ -2740,6 +2854,45 @@ mod tests {
         );
         assert!(configured.recognition.synthetic);
         assert!(configured.synthesis.synthetic);
+        cleanup(&path);
+    }
+
+    #[test]
+    fn live_runtime_unavailable_synthetic_provider_degrades_to_text_fallback() {
+        let path = test_path();
+        let database = Database::initialize(&path).unwrap();
+        let mut settings = settings_request("runtime-synthetic-provider");
+        settings.voice_enabled = true;
+        database.update_voice_settings(settings).unwrap();
+
+        let result = VoiceRuntime::new()
+            .transcribe(
+                &database,
+                VoiceCaptureRequest {
+                    agent_id: ASTRA_ID.into(),
+                    operation_id: "runtime-synthetic-provider".into(),
+                    idempotency_key: "runtime-synthetic-provider".into(),
+                    duration_ms: 1_000,
+                    temporary_chat: false,
+                },
+            )
+            .unwrap();
+
+        assert_eq!(result.status, "degraded");
+        assert_eq!(result.code.as_deref(), Some("voice_model_unavailable"));
+        assert!(result.text.is_none());
+        assert!(result.text_chat_fallback);
+        assert!(!result.raw_audio_persisted);
+
+        let operation = database
+            .voice_operation_status(VoiceOperationStatusRequest {
+                agent_id: ASTRA_ID.into(),
+                operation_id: "runtime-synthetic-provider".into(),
+            })
+            .unwrap();
+        assert_eq!(operation.status, "degraded");
+        assert_eq!(operation.code.as_deref(), Some("voice_model_unavailable"));
+        assert!(!operation.raw_audio_persisted);
         cleanup(&path);
     }
 

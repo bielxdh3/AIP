@@ -235,6 +235,7 @@ export type VoiceSettings = {
   inputDeviceRef: string | null;
   outputDeviceRef: string | null;
   mode: VoiceMode;
+  voiceEnabled: boolean;
   voiceMuted: boolean;
   silent: boolean;
   suspended: boolean;
@@ -346,6 +347,7 @@ export type VoiceSettingsRequest = {
   synthesisModelRef: string | null;
   inputDeviceRef: string | null;
   outputDeviceRef: string | null;
+  voiceEnabled: boolean;
   idempotencyKey: string;
   temporaryChat: boolean;
 };
@@ -2747,6 +2749,7 @@ export function parseVoiceSettings(value: unknown): VoiceSettings | null {
     (candidate.outputDeviceRef === null ||
       cognitiveString(candidate.outputDeviceRef)) &&
     ["normal", "voice_muted", "silent"].includes(candidate.mode ?? "") &&
+    typeof candidate.voiceEnabled === "boolean" &&
     typeof candidate.voiceMuted === "boolean" &&
     typeof candidate.silent === "boolean" &&
     typeof candidate.suspended === "boolean" &&
