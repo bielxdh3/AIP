@@ -16,7 +16,6 @@ use crate::domain::{
     DEFAULT_KEEP_ALIVE_MINUTES, MAX_KEEP_ALIVE_MINUTES, MAX_USER_MESSAGE_BYTES,
 };
 
-#[allow(dead_code)] // The #24 consumer integration is deliberately deferred.
 pub(crate) mod timeline;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_phase0.sql");

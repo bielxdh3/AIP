@@ -56,6 +56,7 @@ use conversation::{
     ConversationStartRequest, HeavyGenerationRequest, PublicConversationTurnRequest,
     ResourceJobCompletionRequest,
 };
+use database::timeline::{TimelinePage, TimelineQuery};
 use database::Database;
 use domain::{
     AgentMemory, AgentSimulatedState, AppSnapshot, CognitiveEvent, CognitiveEventExplanation,
@@ -409,6 +410,19 @@ fn list_cognitive_events(
         .as_ref()
         .ok_or("operation_unavailable")?
         .cognitive_events(&agent_id)
+        .map_err(|error| error.code())
+}
+
+#[tauri::command]
+fn list_agent_timeline(
+    state: State<'_, AppState>,
+    query: TimelineQuery,
+) -> Result<TimelinePage, &'static str> {
+    state
+        .database
+        .as_ref()
+        .ok_or("operation_unavailable")?
+        .list_timeline(&query)
         .map_err(|error| error.code())
 }
 
@@ -3377,6 +3391,7 @@ pub fn run() {
             get_app_snapshot,
             list_cognitive_traits,
             list_cognitive_events,
+            list_agent_timeline,
             explain_cognitive_event,
             create_owner_trait_correction,
             rollback_cognitive_event,
