@@ -1,0 +1,209 @@
+.agent-timeline {
+  width: min(960px, 100%);
+  margin: var(--space-6) auto 0;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+
+.agent-timeline > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--control-height);
+  color: var(--color-text-strong);
+  cursor: pointer;
+  font-size: var(--type-section);
+  font-weight: 600;
+}
+
+.agent-timeline > summary:focus-visible,
+.agent-timeline-details > summary:focus-visible,
+.agent-timeline button:focus-visible,
+.agent-timeline input:focus-visible,
+.agent-timeline select:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+}
+
+.agent-timeline-readonly {
+  color: var(--color-text-muted);
+  font-size: var(--type-label);
+  font-weight: 400;
+}
+
+.agent-timeline-content {
+  display: grid;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+.agent-timeline-guidance,
+.agent-timeline-agent,
+.agent-timeline-status,
+.agent-timeline-reason {
+  max-width: 68ch;
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.agent-timeline-status[role="status"] {
+  color: var(--color-text-muted);
+}
+
+.agent-timeline-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-danger);
+}
+
+.agent-timeline-error button,
+.agent-timeline-pagination button,
+.agent-timeline-filter-actions button {
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  color: var(--color-text-strong);
+  background: var(--color-surface-raised);
+  font: inherit;
+  cursor: pointer;
+}
+
+.agent-timeline-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  align-items: end;
+  gap: var(--space-3) var(--space-4);
+}
+
+.agent-timeline-filters label {
+  display: grid;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--type-label);
+}
+
+.agent-timeline-filters input {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  background: var(--color-surface-deep);
+  font: inherit;
+}
+
+.agent-timeline-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.agent-timeline-pagination button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.agent-timeline-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.agent-timeline-records {
+  display: grid;
+  gap: var(--space-3);
+  max-height: min(52vh, 640px);
+  overflow: auto;
+}
+
+.agent-timeline-record {
+  min-width: 0;
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+
+.agent-timeline-record-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.agent-timeline-record-heading h3 {
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-strong);
+  font-size: var(--type-body);
+  overflow-wrap: anywhere;
+}
+
+.agent-timeline-metadata {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: var(--space-3) var(--space-4);
+  margin: var(--space-4) 0 0;
+}
+
+.agent-timeline-metadata > div {
+  min-width: 0;
+}
+
+.agent-timeline-metadata dt {
+  color: var(--color-text-muted);
+  font-size: var(--type-label);
+}
+
+.agent-timeline-metadata dd {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-strong);
+  overflow-wrap: anywhere;
+}
+
+.agent-timeline-details {
+  margin-top: var(--space-3);
+}
+
+.agent-timeline-details > summary {
+  min-height: var(--control-height);
+  display: flex;
+  align-items: center;
+  color: var(--color-text-strong);
+  cursor: pointer;
+}
+
+.agent-timeline-details pre {
+  max-height: 24rem;
+  margin: 0;
+  padding: var(--space-3);
+  overflow: auto;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-deep);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .agent-timeline {
+    padding: var(--space-3);
+  }
+
+  .agent-timeline-record {
+    padding: var(--space-3);
+  }
+}

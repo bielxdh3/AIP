@@ -92,6 +92,8 @@ describe("MemoryInspector", () => {
   it("shows authoritative fields and origin IDs while disclosing unavailable edit history without writes", async () => {
     invoke.mockImplementation(
       (command: string, args: { status: string | null }) => {
+        if (command === "list_agent_timeline")
+          return Promise.resolve({ entries: [], nextCursor: null });
         if (command !== "search_agent_memories")
           return Promise.reject(new Error(`Unexpected command: ${command}`));
         return Promise.resolve(
@@ -123,9 +125,13 @@ describe("MemoryInspector", () => {
       ]),
     );
     expect(invoke.mock.calls.length).toBeGreaterThan(0);
-    expect(invoke.mock.calls.every(([command]) => command === "search_agent_memories")).toBe(
-      true,
-    );
+    expect(
+      invoke.mock.calls.every(
+        ([command]) =>
+          command === "search_agent_memories" ||
+          command === "list_agent_timeline",
+      ),
+    ).toBe(true);
     expect(invoke.mock.calls.some(([command]) => mutations.has(command))).toBe(false);
   });
 
@@ -208,5 +214,152 @@ describe("MemoryInspector", () => {
     await act(async () => first.resolve([{ ...memory, content: "Resultado antigo." }]));
     expect(view.textContent).toContain("Resultado atual.");
     expect(view.textContent).not.toContain("Resultado antigo.");
+  });
+
+  it("shows persisted agent timeline events and their provenance in the memory workspace", async () => {
+    const timelineEntry = {
+      id: "cognitive_event:trait-7",
+      agentId: "agent",
+      eventType: "owner_correction",
+      entityType: "trait",
+      entityRef: "curiosity",
+      provenance: {
+        sourceRecordType: "cognitive_event",
+        sourceRecordId: "trait-7",
+        sourceKind: "owner_correction",
+        sourceReference: "owner",
+        attribution: "explicit",
+        classification: null,
+      },
+      confidence: 1,
+      status: "applied",
+      relatedEventId: null,
+      occurredAt: Date.UTC(2026, 0, 12, 8, 30),
+      reason: "Ajuste explícito do Owner.",
+      details: { priorValue: 0.7, resultingValue: 0.8 },
+    };
+    invoke.mockImplementation((command: string) => {
+      if (command === "search_agent_memories") return Promise.resolve([]);
+      if (command === "list_agent_timeline")
+        return Promise.resolve({ entries: [timelineEntry], nextCursor: null });
+      return Promise.reject(new Error(`Unexpected command: ${command}`));
+    });
+
+    const view = await renderWorkspace();
+    await act(async () => Promise.resolve());
+
+    expect(view.textContent).toContain("Linha do tempo do agente");
+    expect(view.textContent).toContain("Ajuste explícito do Owner.");
+    expect(view.textContent).toContain("owner_correction");
+    expect(view.textContent).toContain("cognitive_event:trait-7");
+    expect(invoke.mock.calls).toContainEqual([
+      "list_agent_timeline",
+      { query: { agentId: "agent", pageSize: 50 } },
+    ]);
+  });
+
+  it("filters events and follows the stable cursor for the next page", async () => {
+    const firstEntry = {
+      id: "cognitive_event:trait-7",
+      agentId: "agent",
+      eventType: "owner_correction",
+      entityType: "trait",
+      entityRef: "curiosity",
+      provenance: {
+        sourceRecordType: "cognitive_event",
+        sourceRecordId: "trait-7",
+        sourceKind: "owner_correction",
+        sourceReference: "owner",
+        attribution: "explicit",
+        classification: null,
+      },
+      confidence: 1,
+      status: "applied",
+      relatedEventId: null,
+      occurredAt: Date.UTC(2026, 0, 12, 8, 30),
+      reason: "Ajuste explícito do Owner.",
+      details: { priorValue: 0.7, resultingValue: 0.8 },
+    };
+    const secondEntry = {
+      ...firstEntry,
+      id: "cognitive_event:trait-8",
+      provenance: { ...firstEntry.provenance, sourceRecordId: "trait-8" },
+      occurredAt: Date.UTC(2026, 0, 11, 8, 30),
+      reason: "Segundo evento.",
+    };
+    const cursor = { occurredAt: firstEntry.occurredAt, id: firstEntry.id };
+    const requests: { query: Record<string, unknown> }[] = [];
+    invoke.mockImplementation(
+      (
+        command: string,
+        args: { query?: { cursor?: { id: string; occurredAt: number } } },
+      ) => {
+        if (command === "search_agent_memories") return Promise.resolve([]);
+        if (command !== "list_agent_timeline")
+          return Promise.reject(new Error(`Unexpected command: ${command}`));
+        requests.push(args as { query: Record<string, unknown> });
+        return Promise.resolve(
+          args.query?.cursor
+            ? { entries: [secondEntry], nextCursor: null }
+            : { entries: [firstEntry], nextCursor: cursor },
+        );
+      },
+    );
+
+    const view = await renderWorkspace();
+    const filters: Record<string, string> = {
+      "Tipo do evento": "owner_correction",
+      "Tipo da entidade": "trait",
+      "Referência da entidade": "curiosity",
+      "Confiança mínima (%)": "75",
+      "Confiança máxima (%)": "95",
+      Desde: "2026-01-01T08:00",
+      Até: "2026-02-01T08:00",
+    };
+    await act(async () => {
+      for (const [label, value] of Object.entries(filters)) {
+        const input = view.querySelector<HTMLInputElement>(
+          `input[aria-label="${label}"]`,
+        );
+        if (input === null) throw new Error(`Missing timeline filter: ${label}`);
+        changeValue(input, value);
+      }
+      const apply = Array.from(view.querySelectorAll("button")).find(
+        (button) => button.textContent === "Filtrar",
+      );
+      if (apply === undefined) throw new Error("Missing timeline filter action");
+      apply.click();
+    });
+
+    const filteredRequest = requests[requests.length - 1]?.query;
+    expect(filteredRequest).toMatchObject({
+      agentId: "agent",
+      eventType: "owner_correction",
+      entityType: "trait",
+      entityRef: "curiosity",
+      minConfidence: 0.75,
+      maxConfidence: 0.95,
+      since: new Date("2026-01-01T08:00").getTime(),
+      until: new Date("2026-02-01T08:00").getTime(),
+      pageSize: 50,
+    });
+
+    const next = Array.from(view.querySelectorAll("button")).find(
+      (button) => button.textContent === "Próxima página",
+    );
+    if (next === undefined) throw new Error("Missing next-page control");
+    await act(async () => next.click());
+    expect(requests[requests.length - 1]?.query.cursor).toEqual(cursor);
+    expect(view.textContent).toContain("Segundo evento.");
+    expect(view.textContent).not.toContain("Ajuste explícito do Owner.");
+
+    const previous = Array.from(view.querySelectorAll("button")).find(
+      (button) => button.textContent === "Página anterior",
+    );
+    if (previous === undefined) throw new Error("Missing previous-page control");
+    await act(async () => previous.click());
+    expect(requests[requests.length - 1]?.query.cursor).toBeUndefined();
+    expect(view.textContent).toContain("Ajuste explícito do Owner.");
+    expect(view.textContent).not.toContain("Segundo evento.");
   });
 });

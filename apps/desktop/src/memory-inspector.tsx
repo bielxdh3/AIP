@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { AgentMemory } from "@aip/contracts";
+import { AgentTimeline } from "./agent-timeline";
 import "./memory-inspector.css";
 
 type MemoryStatusFilter = "all" | AgentMemory["status"];
@@ -231,6 +232,7 @@ export function MemoryInspector({ agentId }: { agentId: string }) {
           </div>
         )}
       </section>
+      <AgentTimeline agentId={agentId} />
     </details>
   );
 }
