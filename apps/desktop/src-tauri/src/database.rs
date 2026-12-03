@@ -4223,6 +4223,15 @@ mod tests {
         connection
             .execute("DROP TABLE voice_operation_records", [])
             .unwrap();
+        connection
+            .execute_batch(
+                "DROP TABLE IF EXISTS mcp_audit_log;
+                 DROP TABLE IF EXISTS mcp_pending_calls;
+                 DROP TABLE IF EXISTS mcp_permissions;
+                 DROP TABLE IF EXISTS mcp_catalog;
+                 DROP TABLE IF EXISTS mcp_servers;",
+            )
+            .unwrap();
         drop(connection);
         drop(database);
 
