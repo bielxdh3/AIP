@@ -1288,7 +1288,12 @@ fn resume_supervised_workflow(
             .checkpoint
             .as_ref()
             .ok_or("workflow_checkpoint_required")?;
-        ensure_temporary_workflow_checkpoint(&request.agent_id, &request.run_id, checkpoint)?;
+        ensure_temporary_workflow_checkpoint(
+            &request.agent_id,
+            &request.run_id,
+            checkpoint,
+            &["awaiting_rust"],
+        )?;
         let pending = checkpoint
             .get("pendingStep")
             .filter(|value| !value.is_null())
@@ -1412,7 +1417,12 @@ fn cancel_supervised_workflow(
             .checkpoint
             .as_ref()
             .ok_or("workflow_checkpoint_required")?;
-        ensure_temporary_workflow_checkpoint(&request.agent_id, &request.run_id, checkpoint)?;
+        ensure_temporary_workflow_checkpoint(
+            &request.agent_id,
+            &request.run_id,
+            checkpoint,
+            &["awaiting_rust", "running"],
+        )?;
         (
             checkpoint["steps"].clone(),
             checkpoint.clone(),
@@ -1608,6 +1618,7 @@ fn ensure_temporary_workflow_checkpoint(
     agent_id: &str,
     run_id: &str,
     checkpoint: &serde_json::Value,
+    allowed_statuses: &[&str],
 ) -> Result<(), &'static str> {
     if checkpoint.get("runId").and_then(serde_json::Value::as_str) != Some(run_id)
         || checkpoint
@@ -1618,7 +1629,10 @@ fn ensure_temporary_workflow_checkpoint(
             .get("temporaryChat")
             .and_then(serde_json::Value::as_bool)
             != Some(true)
-        || checkpoint.get("status").and_then(serde_json::Value::as_str) != Some("awaiting_rust")
+        || !checkpoint
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|status| allowed_statuses.contains(&status))
         || checkpoint
             .get("expiresAtMs")
             .and_then(serde_json::Value::as_i64)
@@ -4125,6 +4139,43 @@ mod conversation_command_tests {
             companion_transport: Arc::new(Mutex::new(CompanionTransportState::default())),
             gateway_transport: Arc::new(Mutex::new(GatewayTransportState::default())),
         }
+    }
+
+    fn temporary_workflow_checkpoint(status: &str) -> serde_json::Value {
+        serde_json::json!({
+            "runId": "workflow-temporary-1",
+            "agentId": ASTRA_ID,
+            "temporaryChat": true,
+            "expiresAtMs": i64::MAX,
+            "steps": [{ "id": "step-agent", "kind": "agent", "input": {} }],
+            "status": status,
+        })
+    }
+
+    #[test]
+    fn temporary_running_workflow_checkpoint_is_valid_for_cancellation() {
+        assert_eq!(
+            super::ensure_temporary_workflow_checkpoint(
+                ASTRA_ID,
+                "workflow-temporary-1",
+                &temporary_workflow_checkpoint("running"),
+                &["awaiting_rust", "running"],
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn temporary_running_workflow_checkpoint_is_not_valid_for_resume() {
+        assert_eq!(
+            super::ensure_temporary_workflow_checkpoint(
+                ASTRA_ID,
+                "workflow-temporary-1",
+                &temporary_workflow_checkpoint("running"),
+                &["awaiting_rust"],
+            ),
+            Err("workflow_checkpoint_invalid")
+        );
     }
 
     #[test]
