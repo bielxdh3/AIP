@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
+use crate::authorization::{allows, AuthorizationContext};
 use crate::database::{now_millis, Database, DatabaseError, OWNER_ID};
 
 const TOOL_MANIFEST_VERSION: i64 = 1;
@@ -844,7 +845,7 @@ impl Database {
         let _idempotency_key = valid_idempotency(&request.idempotency_key)?;
         let mut connection = self.open()?;
         let transaction = connection.transaction()?;
-        ensure_owner_tx(&transaction, &request.agent_id)?;
+        let requester_owner_id = ensure_owner_tx(&transaction, &request.agent_id)?;
         ensure_tools_enabled_tx(&transaction)?;
         let action =
             load_tool_action_for_agent_tx(&transaction, &request.action_id, &request.agent_id)?;
@@ -861,25 +862,41 @@ impl Database {
             transaction.commit()?;
             return Ok(action);
         }
+        let required_permission = match &manifest.classification {
+            ToolClassification::ReadOnly => ToolPermission::ExecuteReadOnly,
+            ToolClassification::StateChanging => ToolPermission::ExecuteStateChanging,
+        };
+        let grant = session.permissions.iter().find(|permission| {
+            permission.tool_id == manifest.tool_id && permission.permission == required_permission
+        });
+        let grant_owner_id = transaction.query_row(
+            "SELECT owner_user_id FROM tool_sessions WHERE id = ?1",
+            params![session.id],
+            |row| row.get::<_, String>(0),
+        )?;
+        if !allows(AuthorizationContext {
+            requester_owner_id: Some(&requester_owner_id),
+            requester_agent_id: Some(&request.agent_id),
+            grant_owner_id: Some(&grant_owner_id),
+            grant_agent_id: Some(&session.agent_id),
+            tool_id: Some(&manifest.tool_id),
+            permission: Some(required_permission.clone()),
+            grant,
+        }) {
+            return Err(DatabaseError::Cognitive("tool_permission_denied"));
+        }
         if action.status == ToolActionStatus::Cancelled
             || action.status == ToolActionStatus::Rejected
         {
             return Err(DatabaseError::Cognitive("tool_action_not_executable"));
         }
-        if manifest.classification == ToolClassification::ReadOnly {
-            ensure_permission(
-                &transaction,
-                &session.id,
-                &manifest.tool_id,
-                &ToolPermission::ExecuteReadOnly,
-            )?;
-        } else {
-            ensure_permission(
-                &transaction,
-                &session.id,
-                &manifest.tool_id,
-                &ToolPermission::ExecuteStateChanging,
-            )?;
+        ensure_permission(
+            &transaction,
+            &session.id,
+            &manifest.tool_id,
+            &required_permission,
+        )?;
+        if manifest.classification == ToolClassification::StateChanging {
             if !action.owner_approved {
                 return Err(DatabaseError::Cognitive("tool_approval_required"));
             }
@@ -2880,6 +2897,62 @@ mod tests {
         ] {
             assert!(audit.iter().any(|record| record.event == event));
         }
+        cleanup(&path);
+    }
+
+    #[test]
+    fn execute_tool_action_denies_session_grants_for_another_agent() {
+        let path = test_path();
+        let database = Database::initialize(&path).expect("database should initialize");
+        let session = calendar_session(&database);
+        let preview = database
+            .preview_tool_action(ToolActionPreviewRequest {
+                agent_id: ASTRA_ID.into(),
+                session_id: session.id.clone(),
+                tool_id: "calendar.create_event".into(),
+                input: calendar_input(),
+                dry_run: false,
+                idempotency_key: "cross-agent-action".into(),
+                temporary_chat: false,
+            })
+            .expect("action should be previewed");
+        database
+            .decide_tool_action(ToolActionDecisionRequest {
+                agent_id: ASTRA_ID.into(),
+                action_id: preview.id.clone(),
+                approved: true,
+                idempotency_key: "cross-agent-approve".into(),
+                temporary_chat: false,
+            })
+            .expect("owner approval should be recorded");
+        database
+            .confirm_tool_action(ToolActionConfirmationRequest {
+                agent_id: ASTRA_ID.into(),
+                action_id: preview.id.clone(),
+                idempotency_key: "cross-agent-confirm".into(),
+                temporary_chat: false,
+            })
+            .expect("second confirmation should be recorded");
+
+        let connection = database.open().expect("database should open");
+        connection
+            .execute(
+                "UPDATE tool_sessions SET agent_id = ?1 WHERE id = ?2",
+                params![LUMA_ID, session.id],
+            )
+            .expect("session agent should be changed for the authorization regression");
+        drop(connection);
+
+        assert_eq!(
+            database.execute_tool_action(ToolActionExecutionRequest {
+                agent_id: ASTRA_ID.into(),
+                action_id: preview.id,
+                dry_run: false,
+                idempotency_key: "cross-agent-execute".into(),
+                temporary_chat: false,
+            }),
+            Err(DatabaseError::Cognitive("tool_permission_denied"))
+        );
         cleanup(&path);
     }
 
