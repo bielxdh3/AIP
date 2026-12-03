@@ -2858,6 +2858,45 @@ mod tests {
     }
 
     #[test]
+    fn live_runtime_unavailable_synthetic_provider_degrades_to_text_fallback() {
+        let path = test_path();
+        let database = Database::initialize(&path).unwrap();
+        let mut settings = settings_request("runtime-synthetic-provider");
+        settings.voice_enabled = true;
+        database.update_voice_settings(settings).unwrap();
+
+        let result = VoiceRuntime::new()
+            .transcribe(
+                &database,
+                VoiceCaptureRequest {
+                    agent_id: ASTRA_ID.into(),
+                    operation_id: "runtime-synthetic-provider".into(),
+                    idempotency_key: "runtime-synthetic-provider".into(),
+                    duration_ms: 1_000,
+                    temporary_chat: false,
+                },
+            )
+            .unwrap();
+
+        assert_eq!(result.status, "degraded");
+        assert_eq!(result.code.as_deref(), Some("voice_model_unavailable"));
+        assert!(result.text.is_none());
+        assert!(result.text_chat_fallback);
+        assert!(!result.raw_audio_persisted);
+
+        let operation = database
+            .voice_operation_status(VoiceOperationStatusRequest {
+                agent_id: ASTRA_ID.into(),
+                operation_id: "runtime-synthetic-provider".into(),
+            })
+            .unwrap();
+        assert_eq!(operation.status, "degraded");
+        assert_eq!(operation.code.as_deref(), Some("voice_model_unavailable"));
+        assert!(!operation.raw_audio_persisted);
+        cleanup(&path);
+    }
+
+    #[test]
     fn settings_are_bounded_temporary_safe_and_replayable() {
         let path = test_path();
         let database = Database::initialize(&path).unwrap();
