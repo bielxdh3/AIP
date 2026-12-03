@@ -171,6 +171,18 @@ describe("SettingsSurface model policy", () => {
     });
   }
 
+  it("shows the local context limits separately from model token usage", async () => {
+    await renderSurface();
+    await openSection("Diagnóstico e Sobre");
+
+    const context = container?.querySelector(
+      'section[aria-label="Limites de contexto local"]',
+    );
+    expect(context?.textContent).toContain("49152 bytes");
+    expect(context?.textContent).toContain("32 mensagens");
+    expect(context?.textContent).toContain("não são a janela de tokens do modelo");
+  });
+
   it("renders truthful provider/model metadata and agent shortcuts", async () => {
     const callbacks = await renderSurface();
     await openSection("Agentes");

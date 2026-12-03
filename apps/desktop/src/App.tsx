@@ -10,6 +10,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createPortal } from "react-dom";
 import {
+  PHASE_ONE_LIMITS,
   parseProviderSnapshot,
   parseLocalProviders,
   parseScreenVisionProviderStatus,
@@ -11247,6 +11248,15 @@ export function SettingsSurface({
           {activeSection === "Diagnóstico e Sobre" ? (
             <section className="settings-card">
               <h2>Diagnóstico e Sobre</h2>
+              <section aria-label="Limites de contexto local">
+                <h3>Limites de contexto local</h3>
+                <p>
+                  Até {PHASE_ONE_LIMITS.maxContextBytes} bytes de contexto e{" "}
+                  {PHASE_ONE_LIMITS.maxHistoryMessages} mensagens no histórico.
+                  Esses limites globais não são a janela de tokens do modelo nem
+                  representam o uso medido.
+                </p>
+              </section>
               <dl>
                 <dt>Versão</dt>
                 <dd>{snapshot?.appVersion ?? "—"}</dd>
