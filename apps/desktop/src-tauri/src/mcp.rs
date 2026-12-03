@@ -398,17 +398,19 @@ impl Database {
         )?;
         audit_mcp_tx(
             &transaction,
-            &request.agent_id,
-            &request.server_id,
-            &request.action_kind,
-            &request.action_id,
-            "permission_updated",
-            if request.enabled {
-                "accepted"
-            } else {
-                "denied"
+            McpAuditEntry {
+                agent_id: &request.agent_id,
+                server_id: &request.server_id,
+                action_kind: &request.action_kind,
+                action_id: &request.action_id,
+                event: "permission_updated",
+                result: if request.enabled {
+                    "accepted"
+                } else {
+                    "denied"
+                },
+                code: None,
             },
-            None,
         )?;
         transaction.commit()?;
         Ok(())
@@ -466,13 +468,15 @@ impl Database {
         )?;
         audit_mcp_tx(
             &transaction,
-            &request.agent_id,
-            &request.server_id,
-            "tool",
-            &request.action_id,
-            "call_previewed",
-            "pending",
-            None,
+            McpAuditEntry {
+                agent_id: &request.agent_id,
+                server_id: &request.server_id,
+                action_kind: "tool",
+                action_id: &request.action_id,
+                event: "call_previewed",
+                result: "pending",
+                code: None,
+            },
         )?;
         transaction.commit()?;
         Ok(McpPendingCall {
@@ -525,21 +529,23 @@ impl Database {
         )?;
         audit_mcp_tx(
             &transaction,
-            &request.agent_id,
-            &pending.server_id,
-            "tool",
-            &pending.action_id,
-            if request.approved {
-                "call_approved"
-            } else {
-                "call_rejected"
+            McpAuditEntry {
+                agent_id: &request.agent_id,
+                server_id: &pending.server_id,
+                action_kind: "tool",
+                action_id: &pending.action_id,
+                event: if request.approved {
+                    "call_approved"
+                } else {
+                    "call_rejected"
+                },
+                result: if request.approved {
+                    "accepted"
+                } else {
+                    "denied"
+                },
+                code: None,
             },
-            if request.approved {
-                "accepted"
-            } else {
-                "denied"
-            },
-            None,
         )?;
         let display_name =
             action_display_name(&transaction, &pending.server_id, "tool", &pending.action_id)?;
@@ -585,13 +591,15 @@ impl Database {
         }
         audit_mcp_tx(
             &transaction,
-            agent_id,
-            &pending.server_id,
-            "tool",
-            &pending.action_id,
-            "call_started",
-            "accepted",
-            None,
+            McpAuditEntry {
+                agent_id,
+                server_id: &pending.server_id,
+                action_kind: "tool",
+                action_id: &pending.action_id,
+                event: "call_started",
+                result: "accepted",
+                code: None,
+            },
         )?;
         transaction.commit()?;
         let arguments = serde_json::from_str(&pending.arguments_json)
@@ -628,13 +636,15 @@ impl Database {
         let server_config = server_config_tx(&transaction, &request.server_id)?;
         audit_mcp_tx(
             &transaction,
-            &request.agent_id,
-            &request.server_id,
-            &request.action_kind,
-            &request.action_id,
-            "call_started",
-            "accepted",
-            None,
+            McpAuditEntry {
+                agent_id: &request.agent_id,
+                server_id: &request.server_id,
+                action_kind: &request.action_kind,
+                action_id: &request.action_id,
+                event: "call_started",
+                result: "accepted",
+                code: None,
+            },
         )?;
         transaction.commit()?;
         Ok(McpInvocation {
@@ -658,21 +668,23 @@ impl Database {
         ensure_agent(&connection, agent_id)?;
         audit_mcp(
             &connection,
-            agent_id,
-            server_id,
-            action_kind,
-            action_id,
-            match error_code {
-                Some("mcp_call_cancelled") => "call_cancelled",
-                Some(_) => "call_failed",
-                None => "call_succeeded",
+            McpAuditEntry {
+                agent_id,
+                server_id,
+                action_kind,
+                action_id,
+                event: match error_code {
+                    Some("mcp_call_cancelled") => "call_cancelled",
+                    Some(_) => "call_failed",
+                    None => "call_succeeded",
+                },
+                result: match error_code {
+                    Some("mcp_call_cancelled") => "cancelled",
+                    Some(_) => "failed",
+                    None => "accepted",
+                },
+                code: error_code,
             },
-            match error_code {
-                Some("mcp_call_cancelled") => "cancelled",
-                Some(_) => "failed",
-                None => "accepted",
-            },
-            error_code,
         )
     }
 
@@ -837,16 +849,17 @@ fn action_display_name(
         .ok_or(DatabaseError::NotFound)
 }
 
-fn audit_mcp(
-    connection: &Connection,
-    agent_id: &str,
-    server_id: &str,
-    action_kind: &str,
-    action_id: &str,
-    event: &str,
-    result: &str,
+struct McpAuditEntry<'a> {
+    agent_id: &'a str,
+    server_id: &'a str,
+    action_kind: &'a str,
+    action_id: &'a str,
+    event: &'a str,
+    result: &'a str,
     code: Option<&'static str>,
-) -> Result<(), DatabaseError> {
+}
+
+fn audit_mcp(connection: &Connection, entry: McpAuditEntry<'_>) -> Result<(), DatabaseError> {
     connection.execute(
         "DELETE FROM mcp_audit_log WHERE created_at < ?1",
         params![now_millis() - MCP_AUDIT_RETENTION_MS],
@@ -857,13 +870,13 @@ fn audit_mcp(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             Uuid::now_v7().to_string(),
-            agent_id,
-            server_id,
-            action_kind,
-            action_id,
-            event,
-            result,
-            code,
+            entry.agent_id,
+            entry.server_id,
+            entry.action_kind,
+            entry.action_id,
+            entry.event,
+            entry.result,
+            entry.code,
             now_millis(),
         ],
     )?;
@@ -872,31 +885,16 @@ fn audit_mcp(
            SELECT id FROM mcp_audit_log WHERE agent_id = ?1
            ORDER BY created_at DESC, id DESC LIMIT ?2
          )",
-        params![agent_id, MAX_MCP_AUDIT_ROWS],
+        params![entry.agent_id, MAX_MCP_AUDIT_ROWS],
     )?;
     Ok(())
 }
 
 fn audit_mcp_tx(
     transaction: &Transaction<'_>,
-    agent_id: &str,
-    server_id: &str,
-    action_kind: &str,
-    action_id: &str,
-    event: &str,
-    result: &str,
-    code: Option<&'static str>,
+    entry: McpAuditEntry<'_>,
 ) -> Result<(), DatabaseError> {
-    audit_mcp(
-        transaction,
-        agent_id,
-        server_id,
-        action_kind,
-        action_id,
-        event,
-        result,
-        code,
-    )
+    audit_mcp(transaction, entry)
 }
 
 fn validate_server_transport(request: &McpServerRegistrationRequest) -> Result<(), DatabaseError> {
@@ -1009,7 +1007,11 @@ fn validate_optional_text(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, fs, path::PathBuf};
+    use std::{
+        collections::BTreeMap,
+        fs,
+        path::{Path, PathBuf},
+    };
 
     use serde_json::json;
     use uuid::Uuid;
@@ -1026,7 +1028,7 @@ mod tests {
         std::env::temp_dir().join(format!("aip-mcp-test-{}.db", Uuid::now_v7()))
     }
 
-    fn cleanup(path: &PathBuf) {
+    fn cleanup(path: &Path) {
         for suffix in ["", "-wal", "-shm"] {
             let _ = fs::remove_file(format!("{}{}", path.display(), suffix));
         }
