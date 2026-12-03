@@ -439,6 +439,32 @@ These require tests and explicit limitations in the final implementation report.
 - Safe mode clears active and queued work, stops Python, hides all agent/bubble windows, and keeps
   local history available in the administrative panel.
 
+## 22. Supervised workflow controls
+
+- The versioned Python protocol accepts bounded workflow start, resume, and cancel messages. The
+  LangGraph adapter has no database handle or tool executor and can only return a candidate,
+  retrieval request, tool request, or bounded result.
+- Rust validates the owner, agent, temporary-chat state, step plan, run deadline, checkpoint
+  identity, and checkpoint transition before it accepts persisted state.
+- Durable plans and checkpoints use separate run-scoped SQLite tables. They do not write to
+  conversation history, agent memory, personality state, or cognitive events.
+- A tool step pauses before mutation. Rust requires an existing tool action whose stable
+  wf:<run-id>:<step-id> idempotency key, agent, tool, session, and input match the paused step;
+  only an executed, dry-run, or rejected action can resume it.
+- Retrieval and tool execution are Rust responsibilities. The Python adapter receives retrieval
+  and action results only after Rust has validated them.
+- Temporary-chat workflows stay in process memory, cannot include tool steps, and do not enter the
+  durable run or checkpoint tables. Rust verifies that the active chat state matches the request.
+- Safe mode cancels active persisted runs before stopping the runtime. Checkpoint restore uses the
+  same run ID, and tool action idempotency prevents a repeated action from executing twice.
+- Workflow plans are limited to eight steps; input, result, checkpoint, and run-time limits are
+  8 KiB, 8 KiB, 32 KiB, and 120 seconds. Runtime diagnostics never include workflow contents.
+
+The Python dependency is pinned to LangGraph 1.2.24 at upstream commit
+58a6e1cc5b7dfc3619fc6e7e7573b040d554649b. LangGraph source is not vendored; its MIT license and
+dependency declarations were checked, and services/runtime/uv.lock records the resolved
+transitive packages.
+
 Phase 1 adds no filesystem tools, production network listener, custom endpoint, automatic model
 download, remote access, Android, voice, extension, memory, or BielOS integration.
 # Phase 3 foundation

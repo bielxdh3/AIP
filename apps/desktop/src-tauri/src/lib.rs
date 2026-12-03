@@ -20,6 +20,7 @@ mod runtime;
 mod screen_vision;
 mod tools;
 mod voice;
+mod workflows;
 
 use std::{
     io,
@@ -108,6 +109,10 @@ use voice::{
     VoiceSettingsRequest, VoiceSynthesisRequest, VoiceSynthesisResult,
     VoiceSynthesisRuntimeRequest, VoiceTranscriptionRequest, VoiceTranscriptionResult,
     VoiceWakeWordRequest, VoiceWakeWordResult,
+};
+use workflows::{
+    validate_workflow_plan, WorkflowCancelRequest, WorkflowLaunch, WorkflowResumeRequest,
+    WorkflowRun, WorkflowStartRequest, MAX_WORKFLOW_DURATION_MS,
 };
 
 #[tauri::command]
@@ -1177,6 +1182,488 @@ fn list_tool_catalog(state: State<'_, AppState>) -> Result<Vec<ToolManifest>, &'
         .ok_or("operation_unavailable")?
         .list_tool_catalog()
         .map_err(|error| error.code())
+}
+
+#[tauri::command]
+fn start_supervised_workflow(
+    state: State<'_, AppState>,
+    request: WorkflowStartRequest,
+) -> Result<WorkflowLaunch, &'static str> {
+    ensure_workflow_scope(state.inner(), &request.agent_id, request.temporary_chat)?;
+    if !validate_workflow_plan(&request.steps) {
+        return Err("workflow_request_invalid");
+    }
+    if request.temporary_chat && workflow_has_tool_step(&request.steps) {
+        return Err("tools_blocked_temporary");
+    }
+
+    let database = state.database.as_ref().ok_or("operation_unavailable")?;
+    database
+        .agent(&request.agent_id)
+        .map_err(|error| error.code())?;
+    ensure_workflow_agent_steps(
+        state.inner(),
+        &request.agent_id,
+        request.temporary_chat,
+        &request.steps,
+    )?;
+    let expires_at = database::now_millis() + MAX_WORKFLOW_DURATION_MS;
+    let run = if request.temporary_chat {
+        None
+    } else {
+        Some(
+            database
+                .create_workflow_run(
+                    &request.agent_id,
+                    &request.idempotency_key,
+                    &request.steps,
+                    expires_at,
+                )
+                .map_err(|error| error.code())?,
+        )
+    };
+    let run_id = run
+        .as_ref()
+        .map(|run| run.id.clone())
+        .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+    let request_id = format!("workflow-start-{}", uuid::Uuid::now_v7());
+    let payload = if let Some(run) = &run {
+        if run.checkpoint.is_some() {
+            crate::protocol::workflow_restore_request(
+                &request_id,
+                &run.id,
+                &run.agent_id,
+                &run.steps,
+                run.expires_at,
+                run.checkpoint.as_ref(),
+            )
+        } else {
+            crate::protocol::workflow_start_request(
+                &request_id,
+                &run_id,
+                &request.agent_id,
+                &request.steps,
+                run.expires_at,
+                false,
+            )
+        }
+    } else {
+        crate::protocol::workflow_start_request(
+            &request_id,
+            &run_id,
+            &request.agent_id,
+            &request.steps,
+            expires_at,
+            true,
+        )
+    }
+    .map_err(|_| "workflow_request_invalid")?;
+    state
+        .runtime
+        .send(payload)
+        .map_err(|_| "runtime_unavailable")?;
+    Ok(WorkflowLaunch {
+        run_id,
+        status: run
+            .as_ref()
+            .map_or_else(|| "starting".into(), |run| run.status.clone()),
+        expires_at: run.as_ref().map_or(expires_at, |run| run.expires_at),
+        temporary_chat: request.temporary_chat,
+    })
+}
+
+#[tauri::command]
+fn resume_supervised_workflow(
+    state: State<'_, AppState>,
+    request: WorkflowResumeRequest,
+) -> Result<WorkflowLaunch, &'static str> {
+    ensure_workflow_scope(state.inner(), &request.agent_id, request.temporary_chat)?;
+    let database = state.database.as_ref().ok_or("operation_unavailable")?;
+    database
+        .agent(&request.agent_id)
+        .map_err(|error| error.code())?;
+
+    let (steps, checkpoint, result, expires_at) = if request.temporary_chat {
+        let checkpoint = request
+            .checkpoint
+            .as_ref()
+            .ok_or("workflow_checkpoint_required")?;
+        ensure_temporary_workflow_checkpoint(
+            &request.agent_id,
+            &request.run_id,
+            checkpoint,
+            &["awaiting_rust"],
+        )?;
+        let pending = checkpoint
+            .get("pendingStep")
+            .filter(|value| !value.is_null())
+            .ok_or("workflow_checkpoint_invalid")?;
+        let result = workflow_retrieval_result(database, &request.agent_id, pending)?;
+        validate_workflow_result(&result)?;
+        (
+            checkpoint["steps"].clone(),
+            checkpoint.clone(),
+            result,
+            checkpoint["expiresAtMs"]
+                .as_i64()
+                .ok_or("workflow_checkpoint_invalid")?,
+        )
+    } else {
+        let run = database
+            .workflow_run(&request.agent_id, &request.run_id)
+            .map_err(|error| error.code())?;
+        if !matches!(run.status.as_str(), "awaiting_rust" | "awaiting_approval") {
+            return Err("workflow_not_resumable");
+        }
+        let checkpoint = run
+            .checkpoint
+            .as_ref()
+            .ok_or("workflow_checkpoint_required")?;
+        let pending = checkpoint
+            .get("pendingStep")
+            .filter(|value| !value.is_null())
+            .ok_or("workflow_checkpoint_invalid")?;
+        let result = match pending.get("kind").and_then(serde_json::Value::as_str) {
+            Some("retrieve") => workflow_retrieval_result(database, &request.agent_id, pending)?,
+            Some("tool") => {
+                let input = pending.get("input").ok_or("workflow_checkpoint_invalid")?;
+                let step_id = pending
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("workflow_checkpoint_invalid")?;
+                let expected_key = format!("wf:{}:{}", run.id, step_id);
+                let action_id = request
+                    .action_id
+                    .as_deref()
+                    .ok_or("workflow_action_required")?;
+                database
+                    .workflow_action_result(
+                        &request.agent_id,
+                        action_id,
+                        &expected_key,
+                        input
+                            .get("toolId")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or("workflow_checkpoint_invalid")?,
+                        input
+                            .get("sessionId")
+                            .and_then(serde_json::Value::as_str)
+                            .ok_or("workflow_checkpoint_invalid")?,
+                        input.get("input").ok_or("workflow_checkpoint_invalid")?,
+                    )
+                    .map_err(|error| error.code())?
+            }
+            _ => return Err("workflow_checkpoint_invalid"),
+        };
+        validate_workflow_result(&result)?;
+        (run.steps, checkpoint.clone(), result, run.expires_at)
+    };
+    if expires_at <= database::now_millis() {
+        return Err("workflow_timeout");
+    }
+    let request_id = format!("workflow-resume-{}", uuid::Uuid::now_v7());
+    let payload = crate::protocol::workflow_resume_request(
+        &request_id,
+        &request.run_id,
+        &request.agent_id,
+        &steps,
+        &checkpoint,
+        &result,
+        request.temporary_chat,
+    )
+    .map_err(|_| "workflow_request_invalid")?;
+    state
+        .runtime
+        .send(payload)
+        .map_err(|_| "runtime_unavailable")?;
+    Ok(WorkflowLaunch {
+        run_id: request.run_id,
+        status: "running".into(),
+        expires_at,
+        temporary_chat: request.temporary_chat,
+    })
+}
+
+fn workflow_retrieval_result(
+    database: &Database,
+    agent_id: &str,
+    pending: &serde_json::Value,
+) -> Result<serde_json::Value, &'static str> {
+    if pending.get("kind").and_then(serde_json::Value::as_str) != Some("retrieve") {
+        return Err("workflow_checkpoint_invalid");
+    }
+    let input = pending.get("input").ok_or("workflow_checkpoint_invalid")?;
+    if input.get("source").and_then(serde_json::Value::as_str) != Some("confirmed_memories") {
+        return Err("workflow_checkpoint_invalid");
+    }
+    let query = input
+        .get("query")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("workflow_checkpoint_invalid")?;
+    database
+        .retrieve_workflow_memories(agent_id, query)
+        .map_err(|error| error.code())
+}
+
+#[tauri::command]
+fn cancel_supervised_workflow(
+    state: State<'_, AppState>,
+    request: WorkflowCancelRequest,
+) -> Result<WorkflowLaunch, &'static str> {
+    ensure_workflow_scope(state.inner(), &request.agent_id, request.temporary_chat)?;
+    let database = state.database.as_ref().ok_or("operation_unavailable")?;
+    let (steps, checkpoint, expires_at) = if request.temporary_chat {
+        let checkpoint = request
+            .checkpoint
+            .as_ref()
+            .ok_or("workflow_checkpoint_required")?;
+        ensure_temporary_workflow_checkpoint(
+            &request.agent_id,
+            &request.run_id,
+            checkpoint,
+            &["awaiting_rust", "running"],
+        )?;
+        (
+            checkpoint["steps"].clone(),
+            checkpoint.clone(),
+            checkpoint["expiresAtMs"]
+                .as_i64()
+                .ok_or("workflow_checkpoint_invalid")?,
+        )
+    } else {
+        let run = database
+            .workflow_run(&request.agent_id, &request.run_id)
+            .map_err(|error| error.code())?;
+        if matches!(
+            run.status.as_str(),
+            "completed" | "denied" | "cancelled" | "failed"
+        ) {
+            return Ok(WorkflowLaunch {
+                run_id: run.id,
+                status: run.status,
+                expires_at: run.expires_at,
+                temporary_chat: false,
+            });
+        }
+        (
+            run.steps.clone(),
+            run.checkpoint
+                .clone()
+                .unwrap_or_else(|| initial_workflow_checkpoint(&run)),
+            run.expires_at,
+        )
+    };
+    let request_id = format!("workflow-cancel-{}", uuid::Uuid::now_v7());
+    let payload = crate::protocol::workflow_cancel_request(
+        &request_id,
+        &request.run_id,
+        &request.agent_id,
+        &steps,
+        &checkpoint,
+        request.temporary_chat,
+    )
+    .map_err(|_| "workflow_request_invalid")?;
+    if state.runtime.send(payload).is_err() {
+        if !request.temporary_chat {
+            let _ = database.mark_workflow_status(&request.agent_id, &request.run_id, "cancelled");
+        }
+        return Err("runtime_unavailable");
+    }
+    Ok(WorkflowLaunch {
+        run_id: request.run_id,
+        status: "cancelling".into(),
+        expires_at,
+        temporary_chat: request.temporary_chat,
+    })
+}
+
+#[tauri::command]
+fn get_supervised_workflow(
+    state: State<'_, AppState>,
+    agent_id: String,
+    run_id: String,
+) -> Result<WorkflowRun, &'static str> {
+    state
+        .database
+        .as_ref()
+        .ok_or("operation_unavailable")?
+        .workflow_run(&agent_id, &run_id)
+        .map_err(|error| error.code())
+}
+
+#[tauri::command]
+fn list_supervised_workflows(
+    state: State<'_, AppState>,
+    agent_id: String,
+) -> Result<Vec<WorkflowRun>, &'static str> {
+    state
+        .database
+        .as_ref()
+        .ok_or("operation_unavailable")?
+        .list_workflow_runs(&agent_id)
+        .map_err(|error| error.code())
+}
+
+fn ensure_workflow_scope(
+    state: &AppState,
+    agent_id: &str,
+    temporary_chat: bool,
+) -> Result<(), &'static str> {
+    if state.safe_mode.load(Ordering::Acquire) {
+        return Err("workflow_blocked_safe_mode");
+    }
+    let active_temporary = state
+        .chat
+        .as_ref()
+        .is_some_and(|chat| chat.temporary_chat_active(agent_id));
+    if active_temporary != temporary_chat {
+        return Err("conversation_temporary_blocked");
+    }
+    Ok(())
+}
+
+fn workflow_has_tool_step(steps: &serde_json::Value) -> bool {
+    steps.as_array().is_some_and(|steps| {
+        steps
+            .iter()
+            .any(|step| step.get("kind").and_then(serde_json::Value::as_str) == Some("tool"))
+    })
+}
+
+fn ensure_workflow_agent_steps(
+    state: &AppState,
+    agent_id: &str,
+    temporary_chat: bool,
+    steps: &serde_json::Value,
+) -> Result<(), &'static str> {
+    let has_agent_step = steps.as_array().is_some_and(|steps| {
+        steps
+            .iter()
+            .any(|step| step.get("kind").and_then(serde_json::Value::as_str) == Some("agent"))
+    });
+    if !has_agent_step {
+        return Ok(());
+    }
+    let chat = state.chat.as_ref().ok_or("operation_unavailable")?;
+    let phase = if temporary_chat {
+        chat.temporary_state(agent_id)
+    } else {
+        chat.state(agent_id)
+    }
+    .map_err(|_| "operation_unavailable")?;
+    if !phase.selected_model_available {
+        return Err("model_unavailable");
+    }
+    let selected_model = phase
+        .selected_model_ref
+        .as_deref()
+        .and_then(|model| model.strip_prefix("ollama:"))
+        .ok_or("model_unavailable")?;
+    for step in steps.as_array().ok_or("workflow_request_invalid")? {
+        if step.get("kind").and_then(serde_json::Value::as_str) != Some("agent") {
+            continue;
+        }
+        let input = step
+            .get("input")
+            .and_then(serde_json::Value::as_object)
+            .ok_or("workflow_request_invalid")?;
+        let model = input
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("workflow_request_invalid")?;
+        let keep_alive = input
+            .get("keepAliveMinutes")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+            .ok_or("workflow_request_invalid")?;
+        let messages = input
+            .get("messages")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("workflow_request_invalid")?;
+        if model != selected_model
+            || keep_alive != phase.keep_alive_minutes
+            || messages.is_empty()
+            || messages.len() > 33
+            || messages.iter().any(|message| {
+                let Some(message) = message.as_object() else {
+                    return true;
+                };
+                if message.len() != 2 {
+                    return true;
+                }
+                let role = message.get("role").and_then(serde_json::Value::as_str);
+                let content = message.get("content").and_then(serde_json::Value::as_str);
+                !matches!(role, Some("system" | "user" | "assistant"))
+                    || content.is_none_or(str::is_empty)
+            })
+        {
+            return Err("workflow_request_invalid");
+        }
+    }
+    Ok(())
+}
+
+fn validate_workflow_result(result: &serde_json::Value) -> Result<(), &'static str> {
+    if !result.is_object()
+        || serde_json::to_vec(result)
+            .map(|encoded| encoded.len() > 8_192)
+            .unwrap_or(true)
+    {
+        return Err("workflow_result_invalid");
+    }
+    Ok(())
+}
+
+fn ensure_temporary_workflow_checkpoint(
+    agent_id: &str,
+    run_id: &str,
+    checkpoint: &serde_json::Value,
+    allowed_statuses: &[&str],
+) -> Result<(), &'static str> {
+    if checkpoint.get("runId").and_then(serde_json::Value::as_str) != Some(run_id)
+        || checkpoint
+            .get("agentId")
+            .and_then(serde_json::Value::as_str)
+            != Some(agent_id)
+        || checkpoint
+            .get("temporaryChat")
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
+        || !checkpoint
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|status| allowed_statuses.contains(&status))
+        || checkpoint
+            .get("expiresAtMs")
+            .and_then(serde_json::Value::as_i64)
+            .is_none_or(|expires| expires <= database::now_millis())
+        || checkpoint
+            .get("steps")
+            .is_none_or(|steps| !validate_workflow_plan(steps))
+        || workflow_has_tool_step(&checkpoint["steps"])
+        || serde_json::to_vec(checkpoint)
+            .map(|encoded| encoded.len() > 32_768)
+            .unwrap_or(true)
+    {
+        return Err("workflow_checkpoint_invalid");
+    }
+    Ok(())
+}
+
+fn initial_workflow_checkpoint(run: &WorkflowRun) -> serde_json::Value {
+    json!({
+        "runId": run.id,
+        "agentId": run.agent_id,
+        "temporaryChat": false,
+        "expiresAtMs": run.expires_at,
+        "steps": run.steps,
+        "cursor": 0,
+        "results": [],
+        "status": "running",
+        "pendingStep": null,
+        "resumeResult": null,
+        "errorCode": null,
+    })
 }
 
 #[tauri::command]
@@ -2461,13 +2948,14 @@ fn set_safe_mode(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<AppSnapshot, &'static str> {
-    state
-        .database
-        .as_ref()
-        .ok_or("operation_unavailable")?
+    let database = state.database.as_ref().ok_or("operation_unavailable")?;
+    database
         .set_safe_mode(enabled)
         .map_err(|_| "operation_failed")?;
     if enabled {
+        database
+            .cancel_active_workflows()
+            .map_err(|_| "operation_failed")?;
         if let Some(chat) = &state.chat {
             chat.enter_safe_mode("safe_mode_active");
         } else {
@@ -3428,6 +3916,11 @@ pub fn run() {
             get_voice_operation_status,
             classify_voice_emotion,
             list_tool_catalog,
+            start_supervised_workflow,
+            resume_supervised_workflow,
+            cancel_supervised_workflow,
+            get_supervised_workflow,
+            list_supervised_workflows,
             add_workspace_root,
             list_workspace_roots,
             remove_workspace_root,
@@ -3646,6 +4139,43 @@ mod conversation_command_tests {
             companion_transport: Arc::new(Mutex::new(CompanionTransportState::default())),
             gateway_transport: Arc::new(Mutex::new(GatewayTransportState::default())),
         }
+    }
+
+    fn temporary_workflow_checkpoint(status: &str) -> serde_json::Value {
+        serde_json::json!({
+            "runId": "workflow-temporary-1",
+            "agentId": ASTRA_ID,
+            "temporaryChat": true,
+            "expiresAtMs": i64::MAX,
+            "steps": [{ "id": "step-agent", "kind": "agent", "input": {} }],
+            "status": status,
+        })
+    }
+
+    #[test]
+    fn temporary_running_workflow_checkpoint_is_valid_for_cancellation() {
+        assert_eq!(
+            super::ensure_temporary_workflow_checkpoint(
+                ASTRA_ID,
+                "workflow-temporary-1",
+                &temporary_workflow_checkpoint("running"),
+                &["awaiting_rust", "running"],
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn temporary_running_workflow_checkpoint_is_not_valid_for_resume() {
+        assert_eq!(
+            super::ensure_temporary_workflow_checkpoint(
+                ASTRA_ID,
+                "workflow-temporary-1",
+                &temporary_workflow_checkpoint("running"),
+                &["awaiting_rust"],
+            ),
+            Err("workflow_checkpoint_invalid")
+        );
     }
 
     #[test]

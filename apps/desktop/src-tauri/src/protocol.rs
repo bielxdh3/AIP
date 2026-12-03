@@ -37,6 +37,14 @@ pub enum RuntimeOutput {
         code: String,
     },
     Event(PhaseOneEvent),
+    WorkflowCheckpoint {
+        request_id: String,
+        run_id: String,
+        agent_id: String,
+        status: String,
+        temporary_chat: bool,
+        checkpoint: Option<Value>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -82,6 +90,20 @@ struct EventEnvelope {
     content: Option<String>,
     #[serde(default)]
     error_code: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WorkflowCheckpointEnvelope {
+    protocol_version: u32,
+    event: String,
+    request_id: String,
+    run_id: String,
+    agent_id: String,
+    status: String,
+    temporary_chat: bool,
+    #[serde(default)]
+    checkpoint: Option<Value>,
 }
 
 pub fn health_request(id: &str) -> Result<String, ()> {
@@ -142,6 +164,92 @@ pub fn cancellation_request(id: &str, target_request_id: &str) -> Result<String,
     )
 }
 
+pub fn workflow_start_request(
+    id: &str,
+    run_id: &str,
+    agent_id: &str,
+    steps: &Value,
+    expires_at_ms: i64,
+    temporary_chat: bool,
+) -> Result<String, ()> {
+    request(
+        id,
+        "workflow.start",
+        json!({
+            "runId": run_id,
+            "agentId": agent_id,
+            "steps": steps,
+            "expiresAtMs": expires_at_ms,
+            "temporaryChat": temporary_chat,
+        }),
+    )
+}
+
+pub fn workflow_restore_request(
+    id: &str,
+    run_id: &str,
+    agent_id: &str,
+    steps: &Value,
+    expires_at_ms: i64,
+    checkpoint: Option<&Value>,
+) -> Result<String, ()> {
+    let mut params = json!({
+        "runId": run_id,
+        "agentId": agent_id,
+        "steps": steps,
+        "expiresAtMs": expires_at_ms,
+        "temporaryChat": false,
+    });
+    if let Some(checkpoint) = checkpoint {
+        params["checkpoint"] = checkpoint.clone();
+    }
+    request(id, "workflow.start", params)
+}
+
+pub fn workflow_resume_request(
+    id: &str,
+    run_id: &str,
+    agent_id: &str,
+    steps: &Value,
+    checkpoint: &Value,
+    result: &Value,
+    temporary_chat: bool,
+) -> Result<String, ()> {
+    request(
+        id,
+        "workflow.resume",
+        json!({
+            "runId": run_id,
+            "agentId": agent_id,
+            "steps": steps,
+            "checkpoint": checkpoint,
+            "result": result,
+            "temporaryChat": temporary_chat,
+        }),
+    )
+}
+
+pub fn workflow_cancel_request(
+    id: &str,
+    run_id: &str,
+    agent_id: &str,
+    steps: &Value,
+    checkpoint: &Value,
+    temporary_chat: bool,
+) -> Result<String, ()> {
+    request(
+        id,
+        "workflow.cancel",
+        json!({
+            "runId": run_id,
+            "agentId": agent_id,
+            "steps": steps,
+            "checkpoint": checkpoint,
+            "temporaryChat": temporary_chat,
+        }),
+    )
+}
+
 fn request(id: &str, method: &str, params: Value) -> Result<String, ()> {
     if !valid_identifier(id) {
         return Err(());
@@ -172,6 +280,9 @@ pub fn parse_runtime_output(line: &str) -> Result<RuntimeOutput, ()> {
     }
     let value: Value = serde_json::from_str(line).map_err(|_| ())?;
     if value.get("event").is_some() {
+        if value.get("event").and_then(Value::as_str) == Some("workflow.checkpoint") {
+            return parse_workflow_checkpoint(value);
+        }
         return parse_event(value);
     }
     let response: ResponseEnvelope = serde_json::from_value(value).map_err(|_| ())?;
@@ -192,6 +303,52 @@ pub fn parse_runtime_output(line: &str) -> Result<RuntimeOutput, ()> {
         }
         _ => Err(()),
     }
+}
+
+fn parse_workflow_checkpoint(value: Value) -> Result<RuntimeOutput, ()> {
+    let event: WorkflowCheckpointEnvelope = serde_json::from_value(value).map_err(|_| ())?;
+    let checkpoint_bytes = event
+        .checkpoint
+        .as_ref()
+        .map(serde_json::to_vec)
+        .transpose()
+        .map_err(|_| ())?
+        .map_or(0, |encoded| encoded.len());
+    let valid_status = matches!(
+        event.status.as_str(),
+        "running"
+            | "awaiting_rust"
+            | "awaiting_approval"
+            | "completed"
+            | "denied"
+            | "cancelled"
+            | "failed"
+    );
+    if event.protocol_version != PROTOCOL_VERSION
+        || event.event != "workflow.checkpoint"
+        || !valid_identifier(&event.request_id)
+        || !valid_identifier(&event.run_id)
+        || !valid_identifier(&event.agent_id)
+        || !valid_status
+        || checkpoint_bytes > 32_768
+        || event.checkpoint.as_ref().is_some_and(|checkpoint| {
+            checkpoint.get("runId").and_then(Value::as_str) != Some(event.run_id.as_str())
+                || checkpoint.get("agentId").and_then(Value::as_str)
+                    != Some(event.agent_id.as_str())
+                || checkpoint.get("temporaryChat").and_then(Value::as_bool)
+                    != Some(event.temporary_chat)
+        })
+    {
+        return Err(());
+    }
+    Ok(RuntimeOutput::WorkflowCheckpoint {
+        request_id: event.request_id,
+        run_id: event.run_id,
+        agent_id: event.agent_id,
+        status: event.status,
+        temporary_chat: event.temporary_chat,
+        checkpoint: event.checkpoint,
+    })
 }
 
 fn parse_result(id: String, result: Value) -> Result<RuntimeOutput, ()> {
@@ -450,6 +607,52 @@ mod tests {
         .is_err());
         assert!(show_model_request("show", "../../bad model").is_err());
         assert!(!valid_provider_model_id("../../bad model"));
+    }
+
+    #[test]
+    fn workflow_checkpoint_events_are_versioned_run_scoped_and_bounded() {
+        let checkpoint = json!({
+            "runId": "run-1",
+            "agentId": "agent-1",
+            "temporaryChat": true,
+            "expiresAtMs": 120_000,
+            "steps": [{ "id": "retrieve-1", "kind": "retrieve", "input": {} }],
+            "cursor": 0,
+            "results": [],
+            "status": "awaiting_rust",
+            "pendingStep": { "id": "retrieve-1", "kind": "retrieve", "input": {} },
+            "resumeResult": null,
+            "errorCode": null,
+        });
+        let valid = json!({
+            "protocolVersion": 1,
+            "event": "workflow.checkpoint",
+            "requestId": "workflow-1",
+            "runId": "run-1",
+            "agentId": "agent-1",
+            "status": "awaiting_rust",
+            "temporaryChat": true,
+            "checkpoint": checkpoint,
+        });
+        assert!(matches!(
+            parse_runtime_output(&valid.to_string()),
+            Ok(RuntimeOutput::WorkflowCheckpoint { .. })
+        ));
+
+        let mut mismatched = valid.clone();
+        mismatched["checkpoint"]["runId"] = json!("other-run");
+        assert!(parse_runtime_output(&mismatched.to_string()).is_err());
+        let oversized = json!({
+            "protocolVersion": 1,
+            "event": "workflow.checkpoint",
+            "requestId": "workflow-1",
+            "runId": "run-1",
+            "agentId": "agent-1",
+            "status": "awaiting_rust",
+            "temporaryChat": false,
+            "checkpoint": { "x": "x".repeat(32_769) },
+        });
+        assert!(parse_runtime_output(&oversized.to_string()).is_err());
     }
 
     #[test]

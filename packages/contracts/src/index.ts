@@ -87,13 +87,15 @@ export type ProviderSnapshot = {
 };
 
 function providerBoundedText(value: unknown, maximum: number): value is string {
-  return typeof value === "string" &&
+  return (
+    typeof value === "string" &&
     value.length > 0 &&
     value.length <= maximum &&
     !Array.from(value).some((character) => {
       const code = character.charCodeAt(0);
       return code < 32 || code === 127;
-    });
+    })
+  );
 }
 
 function parseOllamaModel(value: unknown): OllamaModel | null {
@@ -102,13 +104,16 @@ function parseOllamaModel(value: unknown): OllamaModel | null {
   }
   const candidate = value as Partial<OllamaModel>;
   const capabilities = candidate.capabilities;
-  const validCapabilities = Array.isArray(capabilities) &&
+  const validCapabilities =
+    Array.isArray(capabilities) &&
     capabilities.length <= 16 &&
     capabilities.every((capability) => providerBoundedText(capability, 64));
   const validMetadata =
     (candidate.family === null || providerBoundedText(candidate.family, 128)) &&
-    (candidate.parameterSize === null || providerBoundedText(candidate.parameterSize, 64)) &&
-    (candidate.quantization === null || providerBoundedText(candidate.quantization, 64));
+    (candidate.parameterSize === null ||
+      providerBoundedText(candidate.parameterSize, 64)) &&
+    (candidate.quantization === null ||
+      providerBoundedText(candidate.quantization, 64));
   return providerBoundedText(candidate.ref, 208) &&
     providerBoundedText(candidate.providerModelId, 200) &&
     candidate.ref === `ollama:${candidate.providerModelId}` &&
@@ -119,7 +124,7 @@ function parseOllamaModel(value: unknown): OllamaModel | null {
     candidate.size <= 2 ** 50 &&
     validMetadata &&
     validCapabilities
-    ? candidate as OllamaModel
+    ? (candidate as OllamaModel)
     : null;
 }
 
@@ -131,13 +136,21 @@ export function parseProviderSnapshot(value: unknown): ProviderSnapshot | null {
   const state = candidate.state;
   const detailCode = candidate.detailCode;
   const refreshedAt = candidate.refreshedAt;
-  const models = Array.isArray(candidate.models) && candidate.models.length <= 64
-    ? candidate.models.map(parseOllamaModel)
-    : null;
-  return Object.keys(candidate).every((key) => ["state", "detailCode", "models", "refreshedAt"].includes(key)) &&
-    ["checking", "available", "empty", "unavailable", "malformed", "timeout"].includes(
-    state ?? "",
+  const models =
+    Array.isArray(candidate.models) && candidate.models.length <= 64
+      ? candidate.models.map(parseOllamaModel)
+      : null;
+  return Object.keys(candidate).every((key) =>
+    ["state", "detailCode", "models", "refreshedAt"].includes(key),
   ) &&
+    [
+      "checking",
+      "available",
+      "empty",
+      "unavailable",
+      "malformed",
+      "timeout",
+    ].includes(state ?? "") &&
     providerBoundedText(detailCode, 128) &&
     models !== null &&
     models.every((model): model is OllamaModel => model !== null) &&
@@ -145,7 +158,12 @@ export function parseProviderSnapshot(value: unknown): ProviderSnapshot | null {
       (typeof refreshedAt === "number" &&
         Number.isSafeInteger(refreshedAt) &&
         refreshedAt >= 0))
-    ? { state: state as ProviderState, detailCode, models, refreshedAt: refreshedAt as number | null }
+    ? {
+        state: state as ProviderState,
+        detailCode,
+        models,
+        refreshedAt: refreshedAt as number | null,
+      }
     : null;
 }
 
@@ -240,13 +258,26 @@ export type VoiceSettings = {
   suspended: boolean;
   updatedAt: number;
 };
-export type VoiceDevice = { schemaVersion: 1; reference: string; direction: "input" | "output"; displayName: string };
+export type VoiceDevice = {
+  schemaVersion: 1;
+  reference: string;
+  direction: "input" | "output";
+  displayName: string;
+};
 export function parseVoiceDevice(value: unknown): VoiceDevice | null {
   if (typeof value !== "object" || value === null) return null;
   const candidate = value as Partial<VoiceDevice>;
-  return candidate.schemaVersion === 1 && cognitiveString(candidate.reference) && /^(local:wavein|local:waveout):\d+$/.test(candidate.reference) && (candidate.direction === "input" || candidate.direction === "output") && cognitiveString(candidate.displayName) && candidate.displayName.length <= 120 ? candidate as VoiceDevice : null;
+  return candidate.schemaVersion === 1 &&
+    cognitiveString(candidate.reference) &&
+    /^(local:wavein|local:waveout):\d+$/.test(candidate.reference) &&
+    (candidate.direction === "input" || candidate.direction === "output") &&
+    cognitiveString(candidate.displayName) &&
+    candidate.displayName.length <= 120
+    ? (candidate as VoiceDevice)
+    : null;
 }
-export type VoiceProviderAvailability = "ready" | "not_configured" | "unavailable" | "invalid";
+export type VoiceProviderAvailability =
+  "ready" | "not_configured" | "unavailable" | "invalid";
 export type VoiceProviderCheck = {
   state: VoiceProviderAvailability;
   reference: string | null;
@@ -258,7 +289,8 @@ export type VoiceProviderStatus = {
 };
 
 export type LocalProviderKind = "stt" | "tts" | "visual";
-export type LocalProviderValidationStatus = "pending" | "ready" | "unavailable" | "invalid";
+export type LocalProviderValidationStatus =
+  "pending" | "ready" | "unavailable" | "invalid";
 export type LocalProvider = {
   id: string;
   kind: LocalProviderKind;
@@ -271,24 +303,55 @@ export type LocalProvider = {
 };
 
 export function parseLocalProvider(value: unknown): LocalProvider | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return null;
   const candidate = value as Partial<LocalProvider>;
-  const validKind = candidate.kind === "stt" || candidate.kind === "tts" || candidate.kind === "visual";
-  const validStatus = candidate.validationStatus === "pending" || candidate.validationStatus === "ready" || candidate.validationStatus === "unavailable" || candidate.validationStatus === "invalid";
-  const validProtocol = (candidate.kind === "visual" && candidate.protocolVersion === "aip-screen-vision-v1") ||
-    ((candidate.kind === "stt" || candidate.kind === "tts") && candidate.protocolVersion === "aip-voice-v1");
-  return Object.keys(candidate).every((key) => ["id", "kind", "displayName", "protocolVersion", "enabled", "validationStatus", "validationResult", "updatedAt"].includes(key)) &&
-    providerBoundedText(candidate.id, 96) && validKind && providerBoundedText(candidate.displayName, 120) && validProtocol &&
-    typeof candidate.enabled === "boolean" && validStatus && providerBoundedText(candidate.validationResult, 256) &&
-    typeof candidate.updatedAt === "number" && Number.isSafeInteger(candidate.updatedAt) && candidate.updatedAt >= 0
-    ? candidate as LocalProvider
+  const validKind =
+    candidate.kind === "stt" ||
+    candidate.kind === "tts" ||
+    candidate.kind === "visual";
+  const validStatus =
+    candidate.validationStatus === "pending" ||
+    candidate.validationStatus === "ready" ||
+    candidate.validationStatus === "unavailable" ||
+    candidate.validationStatus === "invalid";
+  const validProtocol =
+    (candidate.kind === "visual" &&
+      candidate.protocolVersion === "aip-screen-vision-v1") ||
+    ((candidate.kind === "stt" || candidate.kind === "tts") &&
+      candidate.protocolVersion === "aip-voice-v1");
+  return Object.keys(candidate).every((key) =>
+    [
+      "id",
+      "kind",
+      "displayName",
+      "protocolVersion",
+      "enabled",
+      "validationStatus",
+      "validationResult",
+      "updatedAt",
+    ].includes(key),
+  ) &&
+    providerBoundedText(candidate.id, 96) &&
+    validKind &&
+    providerBoundedText(candidate.displayName, 120) &&
+    validProtocol &&
+    typeof candidate.enabled === "boolean" &&
+    validStatus &&
+    providerBoundedText(candidate.validationResult, 256) &&
+    typeof candidate.updatedAt === "number" &&
+    Number.isSafeInteger(candidate.updatedAt) &&
+    candidate.updatedAt >= 0
+    ? (candidate as LocalProvider)
     : null;
 }
 
 export function parseLocalProviders(value: unknown): LocalProvider[] | null {
   return Array.isArray(value) && value.length <= 64
-    ? value.map(parseLocalProvider).every((entry): entry is LocalProvider => entry !== null)
-      ? value as LocalProvider[]
+    ? value
+        .map(parseLocalProvider)
+        .every((entry): entry is LocalProvider => entry !== null)
+      ? (value as LocalProvider[])
       : null
     : null;
 }
@@ -312,31 +375,48 @@ export type LocalProviderIdRequest = {
 };
 
 function isVoiceProviderReference(value: unknown): value is string {
-  return typeof value === "string" &&
+  return (
+    typeof value === "string" &&
     value.length > 0 &&
     value.length <= 160 &&
-    /^(fixture|local):[A-Za-z0-9:._-]+$/.test(value);
+    /^(fixture|local):[A-Za-z0-9:._-]+$/.test(value)
+  );
 }
 
-export function parseVoiceProviderStatus(value: unknown): VoiceProviderStatus | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+export function parseVoiceProviderStatus(
+  value: unknown,
+): VoiceProviderStatus | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return null;
   const candidate = value as Partial<VoiceProviderStatus>;
   const parseCheck = (check: unknown): VoiceProviderCheck | null => {
-    if (typeof check !== "object" || check === null || Array.isArray(check)) return null;
+    if (typeof check !== "object" || check === null || Array.isArray(check))
+      return null;
     const entry = check as Partial<VoiceProviderCheck>;
     const reference = entry.reference;
-    return Object.keys(entry).every((key) => ["state", "reference", "synthetic"].includes(key)) &&
-      ["ready", "not_configured", "unavailable", "invalid"].includes(entry.state ?? "") &&
+    return Object.keys(entry).every((key) =>
+      ["state", "reference", "synthetic"].includes(key),
+    ) &&
+      ["ready", "not_configured", "unavailable", "invalid"].includes(
+        entry.state ?? "",
+      ) &&
       (reference === null || isVoiceProviderReference(reference)) &&
       typeof entry.synthetic === "boolean" &&
       entry.synthetic === (reference?.startsWith("fixture:") ?? false)
-      ? { state: entry.state as VoiceProviderAvailability, reference, synthetic: entry.synthetic }
+      ? {
+          state: entry.state as VoiceProviderAvailability,
+          reference,
+          synthetic: entry.synthetic,
+        }
       : null;
   };
   const recognition = parseCheck(candidate.recognition);
   const synthesis = parseCheck(candidate.synthesis);
-  return Object.keys(candidate).every((key) => ["recognition", "synthesis"].includes(key)) &&
-    recognition !== null && synthesis !== null
+  return Object.keys(candidate).every((key) =>
+    ["recognition", "synthesis"].includes(key),
+  ) &&
+    recognition !== null &&
+    synthesis !== null
     ? { recognition, synthesis }
     : null;
 }
@@ -424,7 +504,8 @@ export type VoiceOperationStatusRequest = {
   agentId: string;
   operationId: string;
 };
-export type VoiceRuntimeStatus = "started" | "completed" | "cancelled" | "degraded";
+export type VoiceRuntimeStatus =
+  "started" | "completed" | "cancelled" | "degraded";
 export type VoiceOperationStatus = {
   operationId: string;
   agentId: string;
@@ -550,7 +631,11 @@ export type ToolSession = {
   createdAt: number;
   updatedAt: number;
 };
-export type ToolFileMove = { from: string; to: string; sourceIdentity?: string };
+export type ToolFileMove = {
+  from: string;
+  to: string;
+  sourceIdentity?: string;
+};
 export type ToolActionInput =
   | { kind: "workspaceInspect"; relativePaths: string[] }
   | { kind: "workspaceOrganize"; moves: ToolFileMove[] }
@@ -643,6 +728,80 @@ export type ToolAction = {
   code: string | null;
   createdAt: number;
   updatedAt: number;
+};
+export type WorkflowStepKind = "agent" | "retrieve" | "tool";
+export type WorkflowStatus =
+  | "starting"
+  | "running"
+  | "awaiting_rust"
+  | "awaiting_approval"
+  | "completed"
+  | "denied"
+  | "cancelled"
+  | "failed";
+export type WorkflowStep = {
+  id: string;
+  kind: WorkflowStepKind;
+  input: Record<string, unknown>;
+};
+export type WorkflowCheckpoint = {
+  runId: string;
+  agentId: string;
+  temporaryChat: boolean;
+  expiresAtMs: number;
+  steps: WorkflowStep[];
+  cursor: number;
+  results: Array<{ stepId: string; value: Record<string, unknown> }>;
+  status: Exclude<WorkflowStatus, "starting">;
+  pendingStep: WorkflowStep | null;
+  resumeResult: Record<string, unknown> | null;
+  errorCode: string | null;
+};
+export type WorkflowRun = {
+  id: string;
+  agentId: string;
+  status: WorkflowStatus;
+  steps: WorkflowStep[];
+  checkpoint: WorkflowCheckpoint | null;
+  revision: number;
+  expiresAt: number;
+  createdAt: number;
+  updatedAt: number;
+};
+export type WorkflowStartRequest = {
+  agentId: string;
+  idempotencyKey: string;
+  steps: WorkflowStep[];
+  temporaryChat: boolean;
+};
+export type WorkflowResumeRequest = {
+  agentId: string;
+  runId: string;
+  temporaryChat: boolean;
+  checkpoint?: WorkflowCheckpoint;
+  actionId?: string;
+};
+export type WorkflowCancelRequest = {
+  agentId: string;
+  runId: string;
+  temporaryChat: boolean;
+  checkpoint?: WorkflowCheckpoint;
+};
+export type WorkflowLaunch = {
+  runId: string;
+  status: string;
+  expiresAt: number;
+  temporaryChat: boolean;
+};
+export type WorkflowCheckpointEvent = {
+  requestId: string;
+  runId: string;
+  agentId: string;
+  status: Exclude<WorkflowStatus, "starting">;
+  temporaryChat: boolean;
+  checkpoint?: WorkflowCheckpoint;
+  run?: WorkflowRun;
+  errorCode?: string;
 };
 export type ToolAuditRecord = {
   id: string;
@@ -870,15 +1029,21 @@ export type ScreenVisionFixture = {
   synthetic: boolean;
   metadataOnly: boolean;
 };
-export type ScreenVisionProviderAvailability = "ready" | "not_configured" | "unavailable" | "invalid";
+export type ScreenVisionProviderAvailability =
+  "ready" | "not_configured" | "unavailable" | "invalid";
 export type ScreenVisionProviderStatus = {
   state: ScreenVisionProviderAvailability;
 };
-export function parseScreenVisionProviderStatus(value: unknown): ScreenVisionProviderStatus | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+export function parseScreenVisionProviderStatus(
+  value: unknown,
+): ScreenVisionProviderStatus | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return null;
   const candidate = value as Partial<ScreenVisionProviderStatus>;
   return Object.keys(candidate).every((key) => key === "state") &&
-    ["ready", "not_configured", "unavailable", "invalid"].includes(candidate.state ?? "")
+    ["ready", "not_configured", "unavailable", "invalid"].includes(
+      candidate.state ?? "",
+    )
     ? { state: candidate.state as ScreenVisionProviderAvailability }
     : null;
 }
@@ -2305,6 +2470,19 @@ export type CognitiveErrorCode =
   | "voice_muted"
   | "tools_blocked_temporary"
   | "tools_blocked_safe_mode"
+  | "workflow_blocked_safe_mode"
+  | "workflow_request_invalid"
+  | "workflow_checkpoint_required"
+  | "workflow_checkpoint_invalid"
+  | "workflow_checkpoint_conflict"
+  | "workflow_result_invalid"
+  | "workflow_not_resumable"
+  | "workflow_timeout"
+  | "workflow_run_limit"
+  | "workflow_status_invalid"
+  | "workflow_action_required"
+  | "workflow_action_mismatch"
+  | "workflow_action_not_completed"
   | "tool_not_found"
   | "tool_manifest_invalid"
   | "tool_scope_invalid"
@@ -2591,6 +2769,19 @@ export function parseCognitiveError(
     "voice_muted",
     "tools_blocked_temporary",
     "tools_blocked_safe_mode",
+    "workflow_blocked_safe_mode",
+    "workflow_request_invalid",
+    "workflow_checkpoint_required",
+    "workflow_checkpoint_invalid",
+    "workflow_checkpoint_conflict",
+    "workflow_result_invalid",
+    "workflow_not_resumable",
+    "workflow_timeout",
+    "workflow_run_limit",
+    "workflow_status_invalid",
+    "workflow_action_required",
+    "workflow_action_mismatch",
+    "workflow_action_not_completed",
     "tool_not_found",
     "tool_manifest_invalid",
     "tool_scope_invalid",
@@ -2824,15 +3015,27 @@ function toolRecord(value: unknown): Record<string, unknown> | null {
 }
 
 function toolBoundedText(value: unknown, maximum: number): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= maximum &&
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= maximum &&
     !Array.from(value).some((character) => {
       const code = character.charCodeAt(0);
       return code < 32 || code === 127;
-    });
+    })
+  );
 }
 
-function toolBoundedArray(value: unknown, maximum: number, itemMaximum: number): value is string[] {
-  return Array.isArray(value) && value.length <= maximum && value.every((item) => toolBoundedText(item, itemMaximum));
+function toolBoundedArray(
+  value: unknown,
+  maximum: number,
+  itemMaximum: number,
+): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= maximum &&
+    value.every((item) => toolBoundedText(item, itemMaximum))
+  );
 }
 
 function toolBoundedId(value: unknown, maximum = 128): value is string {
@@ -2875,9 +3078,14 @@ function isToolActionStatus(value: unknown): value is ToolActionStatus {
 }
 
 function isToolResultStatus(value: unknown): value is ToolResultStatus {
-  return ["dry_run", "simulated", "cancelled", "compensated", "executed", "failed"].includes(
-    value as string,
-  );
+  return [
+    "dry_run",
+    "simulated",
+    "cancelled",
+    "compensated",
+    "executed",
+    "failed",
+  ].includes(value as string);
 }
 
 export function parseToolActionInput(value: unknown): ToolActionInput | null {
@@ -2889,14 +3097,20 @@ export function parseToolActionInput(value: unknown): ToolActionInput | null {
         ? (candidate as unknown as ToolActionInput)
         : null;
     case "workspaceOrganize": {
-      if (!Array.isArray(candidate.moves) || candidate.moves.length === 0 || candidate.moves.length > 32) return null;
+      if (
+        !Array.isArray(candidate.moves) ||
+        candidate.moves.length === 0 ||
+        candidate.moves.length > 32
+      )
+        return null;
       const moves = candidate.moves.every((move) => {
         const item = toolRecord(move);
         return (
           item !== null &&
           toolBoundedText(item.from, 512) &&
           toolBoundedText(item.to, 512) &&
-          (item.sourceIdentity === undefined || toolBoundedText(item.sourceIdentity, 128))
+          (item.sourceIdentity === undefined ||
+            toolBoundedText(item.sourceIdentity, 128))
         );
       });
       return moves ? (candidate as unknown as ToolActionInput) : null;
@@ -2954,7 +3168,13 @@ export function parseToolSessionPermission(
 
 export function parseToolSession(value: unknown): ToolSession | null {
   const candidate = toolRecord(value);
-  if (!candidate || !Array.isArray(candidate.permissions) || candidate.permissions.length === 0 || candidate.permissions.length > 12) return null;
+  if (
+    !candidate ||
+    !Array.isArray(candidate.permissions) ||
+    candidate.permissions.length === 0 ||
+    candidate.permissions.length > 12
+  )
+    return null;
   const permissions = candidate.permissions.map(parseToolSessionPermission);
   return toolBoundedId(candidate.id) &&
     toolBoundedId(candidate.agentId, 96) &&
@@ -2996,46 +3216,72 @@ function boundedIdempotency(value: unknown): value is string {
 
 export function parseWorkspaceRoot(value: unknown): WorkspaceRoot | null {
   const candidate = toolRecord(value);
-  return candidate !== null && boundedOpaqueRootId(candidate.id) &&
-    typeof candidate.enabled === "boolean" && cognitiveNumber(candidate.createdAt) &&
+  return candidate !== null &&
+    boundedOpaqueRootId(candidate.id) &&
+    typeof candidate.enabled === "boolean" &&
+    cognitiveNumber(candidate.createdAt) &&
     cognitiveNumber(candidate.updatedAt)
-    ? (candidate as unknown as WorkspaceRoot) : null;
+    ? (candidate as unknown as WorkspaceRoot)
+    : null;
 }
 
 export function parseWorkspaceRoots(value: unknown): WorkspaceRoot[] | null {
   if (!Array.isArray(value) || value.length > 64) return null;
   const roots = value.map(parseWorkspaceRoot);
-  return roots.every((root): root is WorkspaceRoot => root !== null) ? roots : null;
+  return roots.every((root): root is WorkspaceRoot => root !== null)
+    ? roots
+    : null;
 }
 
-export function parseWorkspaceRootRequest(value: unknown): WorkspaceRootRequest | null {
+export function parseWorkspaceRootRequest(
+  value: unknown,
+): WorkspaceRootRequest | null {
   const candidate = toolRecord(value);
-  return candidate !== null && toolBoundedId(candidate.agentId, 96) && boundedToolPath(candidate.path) && boundedIdempotency(candidate.idempotencyKey) &&
+  return candidate !== null &&
+    toolBoundedId(candidate.agentId, 96) &&
+    boundedToolPath(candidate.path) &&
+    boundedIdempotency(candidate.idempotencyKey) &&
     typeof candidate.temporaryChat === "boolean"
-    ? (candidate as unknown as WorkspaceRootRequest) : null;
+    ? (candidate as unknown as WorkspaceRootRequest)
+    : null;
 }
 
-export function parseWorkspaceRootIdRequest(value: unknown): WorkspaceRootIdRequest | null {
+export function parseWorkspaceRootIdRequest(
+  value: unknown,
+): WorkspaceRootIdRequest | null {
   const candidate = toolRecord(value);
-  return candidate !== null && toolBoundedId(candidate.agentId, 96) && boundedOpaqueRootId(candidate.rootId) && boundedIdempotency(candidate.idempotencyKey) &&
+  return candidate !== null &&
+    toolBoundedId(candidate.agentId, 96) &&
+    boundedOpaqueRootId(candidate.rootId) &&
+    boundedIdempotency(candidate.idempotencyKey) &&
     typeof candidate.temporaryChat === "boolean"
-    ? (candidate as unknown as WorkspaceRootIdRequest) : null;
+    ? (candidate as unknown as WorkspaceRootIdRequest)
+    : null;
 }
 
 export function parseToolCompensation(value: unknown): ToolCompensation | null {
   const candidate = toolRecord(value);
-  if (candidate === null || !toolBoundedText(candidate.kind, 64) ||
-    typeof candidate.available !== "boolean" || !toolBoundedText(candidate.description, 1024)) return null;
-  if (candidate.moves === undefined || candidate.moves === null) return candidate as unknown as ToolCompensation;
-  if (!Array.isArray(candidate.moves) || candidate.moves.length > 32) return null;
+  if (
+    candidate === null ||
+    !toolBoundedText(candidate.kind, 64) ||
+    typeof candidate.available !== "boolean" ||
+    !toolBoundedText(candidate.description, 1024)
+  )
+    return null;
+  if (candidate.moves === undefined || candidate.moves === null)
+    return candidate as unknown as ToolCompensation;
+  if (!Array.isArray(candidate.moves) || candidate.moves.length > 32)
+    return null;
   const moves = candidate.moves.every((move) => {
     const item = toolRecord(move);
-    return item !== null && toolBoundedText(item.from, 512) && toolBoundedText(item.to, 512) &&
-      toolBoundedText(item.identity, 128);
+    return (
+      item !== null &&
+      toolBoundedText(item.from, 512) &&
+      toolBoundedText(item.to, 512) &&
+      toolBoundedText(item.identity, 128)
+    );
   });
-  return moves
-    ? (candidate as unknown as ToolCompensation)
-    : null;
+  return moves ? (candidate as unknown as ToolCompensation) : null;
 }
 
 export function parseToolAction(value: unknown): ToolAction | null {
@@ -3071,6 +3317,79 @@ export function parseToolAction(value: unknown): ToolAction | null {
     cognitiveNumber(candidate.updatedAt)
     ? (candidate as unknown as ToolAction)
     : null;
+}
+
+export function parseWorkflowCheckpointEvent(
+  value: unknown,
+): WorkflowCheckpointEvent | null {
+  const candidate = toolRecord(value);
+  if (
+    candidate === null ||
+    !toolBoundedId(candidate.requestId) ||
+    !toolBoundedId(candidate.runId) ||
+    !toolBoundedId(candidate.agentId, 96) ||
+    typeof candidate.temporaryChat !== "boolean" ||
+    ![
+      "running",
+      "awaiting_rust",
+      "awaiting_approval",
+      "completed",
+      "denied",
+      "cancelled",
+      "failed",
+    ].includes(String(candidate.status))
+  )
+    return null;
+
+  if (candidate.checkpoint !== undefined) {
+    const checkpoint = toolRecord(candidate.checkpoint);
+    const steps = checkpoint?.steps;
+    const workflowSteps = Array.isArray(steps) ? (steps as WorkflowStep[]) : [];
+    const validSteps =
+      workflowSteps.length > 0 &&
+      workflowSteps.length <= 8 &&
+      workflowSteps.every((step) => {
+        const item = toolRecord(step);
+        return (
+          item !== null &&
+          toolBoundedId(item.id, 64) &&
+          (item.kind === "agent" ||
+            item.kind === "retrieve" ||
+            item.kind === "tool") &&
+          toolRecord(item.input) !== null
+        );
+      }) &&
+      new Set(workflowSteps.map((step) => step.id)).size ===
+        workflowSteps.length;
+    const encodedBytes = (() => {
+      try {
+        return new TextEncoder().encode(JSON.stringify(checkpoint)).length;
+      } catch {
+        return Number.POSITIVE_INFINITY;
+      }
+    })();
+    if (
+      checkpoint === null ||
+      checkpoint.runId !== candidate.runId ||
+      checkpoint.agentId !== candidate.agentId ||
+      checkpoint.temporaryChat !== candidate.temporaryChat ||
+      checkpoint.status !== candidate.status ||
+      typeof checkpoint.expiresAtMs !== "number" ||
+      !Number.isSafeInteger(checkpoint.expiresAtMs) ||
+      !validSteps ||
+      (checkpoint.temporaryChat === true &&
+        workflowSteps.some((step) => step.kind === "tool")) ||
+      !Number.isSafeInteger(checkpoint.cursor) ||
+      Number(checkpoint.cursor) < 0 ||
+      Number(checkpoint.cursor) > workflowSteps.length ||
+      !Array.isArray(checkpoint.results) ||
+      checkpoint.results.length > workflowSteps.length ||
+      encodedBytes > 32_768
+    )
+      return null;
+  }
+
+  return candidate as unknown as WorkflowCheckpointEvent;
 }
 
 export function parseToolAuditRecord(value: unknown): ToolAuditRecord | null {
@@ -3155,8 +3474,14 @@ function isExtensionBoundedText(
 }
 
 function isExtensionOutput(value: unknown): value is string {
-  return typeof value === "string" && value.length <= MAX_EXTENSION_EXECUTION_OUTPUT &&
-    !Array.from(value).some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
+  return (
+    typeof value === "string" &&
+    value.length <= MAX_EXTENSION_EXECUTION_OUTPUT &&
+    !Array.from(value).some(
+      (character) =>
+        character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+    )
+  );
 }
 
 function isExtensionId(value: unknown): value is string {
@@ -3231,19 +3556,33 @@ function hasSameExtensionCapabilities(
   );
 }
 
-function extensionKeys(value: Record<string, unknown>, keys: string[]): boolean {
+function extensionKeys(
+  value: Record<string, unknown>,
+  keys: string[],
+): boolean {
   return Object.keys(value).every((key) => keys.includes(key));
 }
 
-function parseExtensionInstruction(value: unknown): ExtensionInstruction | null {
+function parseExtensionInstruction(
+  value: unknown,
+): ExtensionInstruction | null {
   const candidate = toolRecord(value);
   if (candidate === null || typeof candidate.op !== "string") return null;
-  if (candidate.op === "read_agent_context" || candidate.op === "list_tool_catalog" || candidate.op === "yield") {
-    return Object.keys(candidate).length === 1 ? (candidate as ExtensionInstruction) : null;
+  if (
+    candidate.op === "read_agent_context" ||
+    candidate.op === "list_tool_catalog" ||
+    candidate.op === "yield"
+  ) {
+    return Object.keys(candidate).length === 1
+      ? (candidate as ExtensionInstruction)
+      : null;
   }
-  return candidate.op === "emit_text" && extensionKeys(candidate, ["op", "text", "echoInput"]) &&
-    (candidate.text === null || isExtensionBoundedText(candidate.text, MAX_EXTENSION_PACKAGE_TEXT)) &&
-    (candidate.echoInput === null || typeof candidate.echoInput === "boolean") &&
+  return candidate.op === "emit_text" &&
+    extensionKeys(candidate, ["op", "text", "echoInput"]) &&
+    (candidate.text === null ||
+      isExtensionBoundedText(candidate.text, MAX_EXTENSION_PACKAGE_TEXT)) &&
+    (candidate.echoInput === null ||
+      typeof candidate.echoInput === "boolean") &&
     (candidate.text !== null || candidate.echoInput === true)
     ? (candidate as ExtensionInstruction)
     : null;
@@ -3251,14 +3590,37 @@ function parseExtensionInstruction(value: unknown): ExtensionInstruction | null 
 
 export function parseExtensionPackage(value: unknown): ExtensionPackage | null {
   const candidate = toolRecord(value);
-  if (candidate === null || !extensionKeys(candidate, ["format", "entrypoint", "instructions", "integritySha256"])) return null;
-  const instructions = Array.isArray(candidate.instructions) && candidate.instructions.length > 0 && candidate.instructions.length <= MAX_EXTENSION_PACKAGE_INSTRUCTIONS
-    ? candidate.instructions.map(parseExtensionInstruction) : null;
-  if (instructions === null || instructions.some((instruction) => instruction === null)) return null;
-  const encoded = instructions.map((instruction) => JSON.stringify(instruction));
-  return candidate.format === "aip-extension-package/v1" && candidate.entrypoint === "main" &&
-    new Set(encoded).size === encoded.length && typeof candidate.integritySha256 === "string" && /^[0-9a-f]{64}$/.test(candidate.integritySha256)
-    ? (candidate as unknown as ExtensionPackage) : null;
+  if (
+    candidate === null ||
+    !extensionKeys(candidate, [
+      "format",
+      "entrypoint",
+      "instructions",
+      "integritySha256",
+    ])
+  )
+    return null;
+  const instructions =
+    Array.isArray(candidate.instructions) &&
+    candidate.instructions.length > 0 &&
+    candidate.instructions.length <= MAX_EXTENSION_PACKAGE_INSTRUCTIONS
+      ? candidate.instructions.map(parseExtensionInstruction)
+      : null;
+  if (
+    instructions === null ||
+    instructions.some((instruction) => instruction === null)
+  )
+    return null;
+  const encoded = instructions.map((instruction) =>
+    JSON.stringify(instruction),
+  );
+  return candidate.format === "aip-extension-package/v1" &&
+    candidate.entrypoint === "main" &&
+    new Set(encoded).size === encoded.length &&
+    typeof candidate.integritySha256 === "string" &&
+    /^[0-9a-f]{64}$/.test(candidate.integritySha256)
+    ? (candidate as unknown as ExtensionPackage)
+    : null;
 }
 
 export function parseExtensionManifest(
@@ -3266,7 +3628,10 @@ export function parseExtensionManifest(
 ): ExtensionManifest | null {
   const candidate = toolRecord(value);
   const capabilities = parseExtensionCapabilities(candidate?.capabilities);
-  const packageValue = candidate?.package === null ? null : parseExtensionPackage(candidate?.package);
+  const packageValue =
+    candidate?.package === null
+      ? null
+      : parseExtensionPackage(candidate?.package);
   if (
     candidate !== null &&
     [
@@ -3315,33 +3680,79 @@ export function parseExtensionManifest(
     (candidate.localFixtureRef === null ||
       isExtensionFixtureRef(candidate.localFixtureRef)) &&
     candidate.untrusted === true &&
-    (candidate.package === null || candidate.package === undefined || packageValue !== null)
+    (candidate.package === null ||
+      candidate.package === undefined ||
+      packageValue !== null)
     ? (candidate as unknown as ExtensionManifest)
     : null;
 }
 
-export function parseExtensionExecutionRequest(value: unknown): ExtensionExecutionRequest | null {
+export function parseExtensionExecutionRequest(
+  value: unknown,
+): ExtensionExecutionRequest | null {
   const candidate = toolRecord(value);
-  return candidate !== null && extensionKeys(candidate, ["agentId", "ownerUserId", "extensionId", "revision", "packageHash", "input", "idempotencyKey", "temporaryChat"]) &&
-    isExtensionAgentId(candidate.agentId) && isExtensionAgentId(candidate.ownerUserId) && isExtensionId(candidate.extensionId) &&
-    isExtensionRevision(candidate.revision) && typeof candidate.packageHash === "string" && /^[0-9a-f]{64}$/.test(candidate.packageHash) &&
-    isExtensionBoundedText(candidate.input, MAX_EXTENSION_EXECUTION_INPUT) && isExtensionBoundedText(candidate.idempotencyKey, 128) && typeof candidate.temporaryChat === "boolean"
-    ? (candidate as unknown as ExtensionExecutionRequest) : null;
+  return candidate !== null &&
+    extensionKeys(candidate, [
+      "agentId",
+      "ownerUserId",
+      "extensionId",
+      "revision",
+      "packageHash",
+      "input",
+      "idempotencyKey",
+      "temporaryChat",
+    ]) &&
+    isExtensionAgentId(candidate.agentId) &&
+    isExtensionAgentId(candidate.ownerUserId) &&
+    isExtensionId(candidate.extensionId) &&
+    isExtensionRevision(candidate.revision) &&
+    typeof candidate.packageHash === "string" &&
+    /^[0-9a-f]{64}$/.test(candidate.packageHash) &&
+    isExtensionBoundedText(candidate.input, MAX_EXTENSION_EXECUTION_INPUT) &&
+    isExtensionBoundedText(candidate.idempotencyKey, 128) &&
+    typeof candidate.temporaryChat === "boolean"
+    ? (candidate as unknown as ExtensionExecutionRequest)
+    : null;
 }
 
-export function parseExtensionExecutionResult(value: unknown): ExtensionExecutionResult | null {
+export function parseExtensionExecutionResult(
+  value: unknown,
+): ExtensionExecutionResult | null {
   const candidate = toolRecord(value);
-  return candidate !== null && extensionKeys(candidate, ["executionId", "status", "output", "error", "steps"]) &&
-    isExtensionRecordId(candidate.executionId) && ["succeeded", "failed", "terminated", "cancelled", "denied"].includes(candidate.status as string) &&
+  return candidate !== null &&
+    extensionKeys(candidate, [
+      "executionId",
+      "status",
+      "output",
+      "error",
+      "steps",
+    ]) &&
+    isExtensionRecordId(candidate.executionId) &&
+    ["succeeded", "failed", "terminated", "cancelled", "denied"].includes(
+      candidate.status as string,
+    ) &&
     (candidate.output === null || isExtensionOutput(candidate.output)) &&
-    (candidate.error === null || isExtensionBoundedText(candidate.error, 512)) && typeof candidate.steps === "number" && Number.isSafeInteger(candidate.steps) && candidate.steps >= 0 && candidate.steps <= 32
-    ? (candidate as unknown as ExtensionExecutionResult) : null;
+    (candidate.error === null ||
+      isExtensionBoundedText(candidate.error, 512)) &&
+    typeof candidate.steps === "number" &&
+    Number.isSafeInteger(candidate.steps) &&
+    candidate.steps >= 0 &&
+    candidate.steps <= 32
+    ? (candidate as unknown as ExtensionExecutionResult)
+    : null;
 }
 
-export function parseExtensionExecutionCancellationRequest(value: unknown): ExtensionExecutionCancellationRequest | null {
+export function parseExtensionExecutionCancellationRequest(
+  value: unknown,
+): ExtensionExecutionCancellationRequest | null {
   const candidate = toolRecord(value);
-  return candidate !== null && extensionKeys(candidate, ["agentId", "ownerUserId", "executionId"]) && isExtensionAgentId(candidate.agentId) && isExtensionAgentId(candidate.ownerUserId) && isExtensionRecordId(candidate.executionId)
-    ? (candidate as unknown as ExtensionExecutionCancellationRequest) : null;
+  return candidate !== null &&
+    extensionKeys(candidate, ["agentId", "ownerUserId", "executionId"]) &&
+    isExtensionAgentId(candidate.agentId) &&
+    isExtensionAgentId(candidate.ownerUserId) &&
+    isExtensionRecordId(candidate.executionId)
+    ? (candidate as unknown as ExtensionExecutionCancellationRequest)
+    : null;
 }
 
 export function parseExtensionPermissionRequest(
@@ -3831,7 +4242,8 @@ export function parseScreenVisionAuditRecord(
 export function parseScreenVisionFixtures(
   value: unknown,
 ): ScreenVisionFixture[] | null {
-  if (!Array.isArray(value) || value.length > MAX_SCREEN_VISION_FIXTURES) return null;
+  if (!Array.isArray(value) || value.length > MAX_SCREEN_VISION_FIXTURES)
+    return null;
   const fixtures = value.map(parseScreenVisionFixture);
   return fixtures.every(
     (fixture): fixture is ScreenVisionFixture => fixture !== null,

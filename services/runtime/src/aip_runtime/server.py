@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import IO, Any
+from typing import IO, TYPE_CHECKING, Any
 
 from .diagnostics import emit_diagnostic, emit_trace
 from .ollama import CancelledError, ConnectionLike, OllamaClient, ProviderError
@@ -23,6 +23,9 @@ from .protocol import (
     result_response,
 )
 from .readiness import OllamaRuntimeManager
+
+if TYPE_CHECKING:
+    from .workflows import WorkflowAdapter
 
 
 @dataclass
@@ -43,6 +46,16 @@ class ActiveGeneration:
     runtime_terminal_emitted: int = 0
 
 
+@dataclass
+class ActiveWorkflow:
+    request_id: str
+    run_id: str
+    agent_id: str
+    cancel_event: threading.Event = field(default_factory=threading.Event)
+    connection: ConnectionLike | None = None
+    thread: threading.Thread | None = None
+
+
 class RuntimeServer:
     def __init__(
         self,
@@ -51,10 +64,12 @@ class RuntimeServer:
         diagnostic: Callable[[object], None] = emit_diagnostic,
         trace: Callable[..., None] = emit_trace,
         provider_manager: OllamaRuntimeManager | None = None,
+        workflow_adapter: WorkflowAdapter | None = None,
     ) -> None:
         self._output = output
         self._client = client or OllamaClient()
         self._provider_manager = provider_manager or OllamaRuntimeManager(client=self._client)
+        self._workflow_adapter = workflow_adapter
         self._diagnostic = diagnostic
         self._trace = trace
         self._write_lock = threading.Lock()
@@ -62,6 +77,9 @@ class RuntimeServer:
         self._active: ActiveGeneration | None = None
         self._generation_lock = threading.Lock()
         self._generation_workers: set[threading.Thread] = set()
+        self._heavy_generation_lock = threading.Lock()
+        self._workflow_lock = threading.Lock()
+        self._workflow_workers: dict[str, ActiveWorkflow] = {}
         self._provider_lock = threading.Lock()
         self._provider_workers: set[threading.Thread] = set()
 
@@ -110,6 +128,12 @@ class RuntimeServer:
                     self._start_generation(request_id, params)
                 elif method == "generation.cancel":
                     self._cancel_generation(request_id, params)
+                elif method == "workflow.start":
+                    self._start_workflow(request_id, params, resume=False)
+                elif method == "workflow.resume":
+                    self._start_workflow(request_id, params, resume=True)
+                elif method == "workflow.cancel":
+                    self._cancel_workflow(request_id, params)
             except (BrokenPipeError, OSError):
                 self._diagnostic("runtime_stdout_write_failed")
                 self.shutdown()
@@ -140,6 +164,15 @@ class RuntimeServer:
             generation_workers = list(self._generation_workers)
         for worker in generation_workers:
             worker.join(timeout=5.0)
+        with self._workflow_lock:
+            workflow_workers = list(self._workflow_workers.values())
+            for workflow in workflow_workers:
+                workflow.cancel_event.set()
+                if workflow.connection is not None:
+                    self._close_connection(workflow.connection)
+        for workflow in workflow_workers:
+            if workflow.thread is not None:
+                workflow.thread.join(timeout=5.0)
         with self._provider_lock:
             provider_workers = list(self._provider_workers)
         for worker in provider_workers:
@@ -257,16 +290,17 @@ class RuntimeServer:
                 # Discovery normally warms this manager, but generation must also
                 # enforce the provider-ready contract when a packaged app starts
                 # between refreshes or Ollama was restarted by the Owner.
-                if callable(getattr(self._client, "health", None)):
-                    self._provider_manager.ensure_ready()
-                self._client.stream_chat(
-                    model_id=model,
-                    messages=messages,
-                    keep_alive_minutes=keep_alive,
-                    cancel_event=active.cancel_event,
-                    observe_connection=observe_connection,
-                    emit_chunk=emit_ordered_chunk,
-                )
+                with self._heavy_generation_lock:
+                    if callable(getattr(self._client, "health", None)):
+                        self._provider_manager.ensure_ready()
+                    self._client.stream_chat(
+                        model_id=model,
+                        messages=messages,
+                        keep_alive_minutes=keep_alive,
+                        cancel_event=active.cancel_event,
+                        observe_connection=observe_connection,
+                        emit_chunk=emit_ordered_chunk,
+                    )
                 self._trace(
                     "provider.stream.completed",
                     request_id=active.request_id,
@@ -370,6 +404,224 @@ class RuntimeServer:
         if connection is not None:
             self._close_connection(connection)
         self._write(result_response(request_id, {"status": "cancelling"}))
+
+    def _start_workflow(self, request_id: str, params: dict[str, Any], *, resume: bool) -> None:
+        from .workflows import WorkflowError
+
+        try:
+            run_id = bounded_identifier(params.get("runId"), "invalid_workflow_id")
+            agent_id = bounded_identifier(params.get("agentId"), "invalid_agent_id")
+            if resume and not isinstance(params.get("checkpoint"), dict):
+                raise WorkflowError("workflow_checkpoint_required")
+        except (ProtocolError, WorkflowError) as error:
+            self._write(error_response(request_id, error.code))
+            return
+        active = ActiveWorkflow(request_id=request_id, run_id=run_id, agent_id=agent_id)
+        with self._workflow_lock:
+            if run_id in self._workflow_workers:
+                self._write(error_response(request_id, "workflow_already_running"))
+                return
+            self._workflow_workers[run_id] = active
+
+        adapter = self._get_workflow_adapter()
+
+        def emit_checkpoint(state: Any) -> None:
+            event: dict[str, object] = {
+                "protocolVersion": PROTOCOL_VERSION,
+                "event": "workflow.checkpoint",
+                "requestId": request_id,
+                "runId": run_id,
+                "agentId": agent_id,
+                "status": state.get("status", "failed"),
+                "temporaryChat": state.get("temporaryChat") is True,
+            }
+            if all(
+                key in state
+                for key in (
+                    "expiresAtMs",
+                    "steps",
+                    "cursor",
+                    "results",
+                    "pendingStep",
+                    "resumeResult",
+                )
+            ):
+                event["checkpoint"] = state
+            self._write(event)
+
+        def run() -> None:
+            try:
+                params["_cancelEvent"] = active.cancel_event
+                if resume:
+                    adapter.resume(params, emit_checkpoint)
+                else:
+                    adapter.start(params, emit_checkpoint)
+            except WorkflowError as error:
+                emit_checkpoint(
+                    {
+                        "runId": run_id,
+                        "agentId": agent_id,
+                        "temporaryChat": params.get("temporaryChat", False),
+                        "status": "failed",
+                        "errorCode": error.code,
+                    }
+                )
+            except Exception:
+                emit_checkpoint(
+                    {
+                        "runId": run_id,
+                        "agentId": agent_id,
+                        "temporaryChat": params.get("temporaryChat", False),
+                        "status": "failed",
+                        "errorCode": "workflow_failed",
+                    }
+                )
+            finally:
+                with self._workflow_lock:
+                    if self._workflow_workers.get(run_id) is active:
+                        self._workflow_workers.pop(run_id, None)
+
+        worker = threading.Thread(target=run, name="aip-workflow", daemon=False)
+        active.thread = worker
+        self._write(result_response(request_id, {"status": "accepted"}))
+        worker.start()
+
+    def _cancel_workflow(self, request_id: str, params: dict[str, Any]) -> None:
+        from .workflows import WorkflowError
+
+        try:
+            run_id = bounded_identifier(params.get("runId"), "invalid_workflow_id")
+            agent_id = bounded_identifier(params.get("agentId"), "invalid_agent_id")
+            checkpoint = params.get("checkpoint")
+            if not isinstance(checkpoint, dict):
+                raise WorkflowError("workflow_checkpoint_required")
+        except (ProtocolError, WorkflowError) as error:
+            self._write(error_response(request_id, error.code))
+            return
+        with self._workflow_lock:
+            active = self._workflow_workers.get(run_id)
+            if active is not None:
+                if active.agent_id != agent_id:
+                    self._write(error_response(request_id, "workflow_not_found"))
+                    return
+                active.cancel_event.set()
+                self._get_workflow_adapter().signal_cancel(run_id)
+                if active.connection is not None:
+                    self._close_connection(active.connection)
+                self._write(result_response(request_id, {"status": "cancelling"}))
+                return
+        cancel_params = {
+            "runId": run_id,
+            "agentId": agent_id,
+            "temporaryChat": params.get("temporaryChat", False),
+            "steps": params.get("steps"),
+            "checkpoint": checkpoint,
+        }
+        try:
+            self._get_workflow_adapter().cancel(
+                cancel_params,
+                lambda state: self._write(
+                    {
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "event": "workflow.checkpoint",
+                        "requestId": request_id,
+                        "runId": run_id,
+                        "agentId": agent_id,
+                        "status": state.get("status", "cancelled"),
+                        "temporaryChat": state.get("temporaryChat") is True,
+                        **(
+                            {"checkpoint": state}
+                            if all(
+                                key in state
+                                for key in (
+                                    "expiresAtMs",
+                                    "steps",
+                                    "cursor",
+                                    "results",
+                                    "pendingStep",
+                                    "resumeResult",
+                                )
+                            )
+                            else {}
+                        ),
+                    }
+                ),
+            )
+        except WorkflowError as error:
+            self._write(error_response(request_id, error.code))
+            return
+        self._write(result_response(request_id, {"status": "cancelled"}))
+
+    def _run_workflow_agent(
+        self, step: dict[str, Any], cancel_event: threading.Event
+    ) -> dict[str, Any]:
+        from .workflows import MAX_STEP_RESULT_BYTES, WorkflowError
+
+        run_id = bounded_identifier(step.get("runId"), "invalid_workflow_id")
+        agent_id = bounded_identifier(step.get("agentId"), "invalid_agent_id")
+        payload = step.get("input")
+        if not isinstance(payload, dict):
+            raise WorkflowError("workflow_step_invalid")
+        generation_params = dict(payload)
+        generation_params.update(
+            {
+                "agentId": agent_id,
+                "conversationId": f"workflow:{run_id}",
+                "assistantMessageId": f"workflow:{run_id}",
+            }
+        )
+        try:
+            self._validate_generation(f"workflow:{run_id}", generation_params)
+        except ProtocolError as error:
+            raise WorkflowError("workflow_agent_input_invalid") from error
+
+        chunks: list[str] = []
+        output_bytes = 0
+
+        def observe(connection: ConnectionLike | None) -> None:
+            with self._workflow_lock:
+                current = self._workflow_workers.get(run_id)
+                if current is not None:
+                    current.connection = connection
+            if connection is not None and cancel_event.is_set():
+                self._close_connection(connection)
+
+        def emit(_sequence: int, content: str) -> None:
+            nonlocal output_bytes
+            if cancel_event.is_set():
+                raise CancelledError()
+            output_bytes += len(content.encode("utf-8"))
+            if output_bytes > MAX_STEP_RESULT_BYTES:
+                raise WorkflowError("workflow_output_oversized")
+            chunks.append(content)
+
+        keep_alive = int(generation_params["keepAliveMinutes"])
+        model = str(generation_params["model"])
+        messages = generation_params["messages"]
+        assert isinstance(messages, list)
+        with self._heavy_generation_lock:
+            if cancel_event.is_set():
+                raise CancelledError()
+            if callable(getattr(self._client, "health", None)):
+                self._provider_manager.ensure_ready()
+            self._client.stream_chat(
+                model_id=model,
+                messages=messages,
+                keep_alive_minutes=keep_alive,
+                cancel_event=cancel_event,
+                observe_connection=observe,
+                emit_chunk=emit,
+            )
+        if cancel_event.is_set():
+            raise CancelledError()
+        return {"content": "".join(chunks)}
+
+    def _get_workflow_adapter(self) -> WorkflowAdapter:
+        if self._workflow_adapter is None:
+            from .workflows import WorkflowAdapter
+
+            self._workflow_adapter = WorkflowAdapter(self._run_workflow_agent)
+        return self._workflow_adapter
 
     def _close_connection(self, connection: ConnectionLike) -> None:
         try:

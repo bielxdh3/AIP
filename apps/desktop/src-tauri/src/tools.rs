@@ -528,6 +528,55 @@ impl Database {
             .collect()
     }
 
+    pub fn workflow_action_result(
+        &self,
+        agent_id: &str,
+        action_id: &str,
+        expected_key: &str,
+        expected_tool_id: &str,
+        expected_session_id: &str,
+        expected_input: &serde_json::Value,
+    ) -> Result<serde_json::Value, DatabaseError> {
+        let mut connection = self.open()?;
+        let transaction = connection.transaction()?;
+        ensure_owner_tx(&transaction, agent_id)?;
+        let idempotency_key: String = transaction
+            .query_row(
+                "SELECT idempotency_key FROM tool_actions
+                 WHERE id = ?1 AND agent_id = ?2 AND owner_user_id = ?3",
+                params![action_id, agent_id, OWNER_ID],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(DatabaseError::NotFound)?;
+        if idempotency_key != expected_key {
+            return Err(DatabaseError::Cognitive("workflow_action_mismatch"));
+        }
+        let action = load_tool_action_for_agent_tx(&transaction, action_id, agent_id)?;
+        let expected_input: ToolActionInput = serde_json::from_value(expected_input.clone())
+            .map_err(|_| DatabaseError::Cognitive("workflow_action_mismatch"))?;
+        if action.tool_id != expected_tool_id
+            || action.session_id != expected_session_id
+            || action.input != expected_input
+        {
+            return Err(DatabaseError::Cognitive("workflow_action_mismatch"));
+        }
+        let result = match action.status {
+            ToolActionStatus::Executed | ToolActionStatus::DryRun => json!({
+                "approved": true,
+                "actionId": action.id,
+                "result": action.result,
+            }),
+            ToolActionStatus::Rejected => json!({
+                "approved": false,
+                "actionId": action.id,
+            }),
+            _ => return Err(DatabaseError::Cognitive("workflow_action_not_completed")),
+        };
+        transaction.commit()?;
+        Ok(result)
+    }
+
     pub fn preview_tool_action(
         &self,
         request: ToolActionPreviewRequest,
@@ -2754,6 +2803,78 @@ mod tests {
         assert!(!result.changed);
         assert!(result.untrusted);
         assert!(executed.compensation.is_some_and(|value| value.available));
+
+        let repeated = database
+            .execute_tool_action(ToolActionExecutionRequest {
+                agent_id: ASTRA_ID.into(),
+                action_id: preview.id.clone(),
+                dry_run: false,
+                idempotency_key: "calendar-execute".into(),
+                temporary_chat: false,
+            })
+            .expect("repeating an executed action should return its stored result");
+        assert_eq!(repeated.id, executed.id);
+        assert_eq!(repeated.status, ToolActionStatus::Executed);
+
+        let expected_input = serde_json::to_value(calendar_input()).unwrap();
+        let workflow_result = database
+            .workflow_action_result(
+                ASTRA_ID,
+                &preview.id,
+                "calendar-action",
+                "calendar.create_event",
+                &session.id,
+                &expected_input,
+            )
+            .expect("workflow should receive the exact completed action result");
+        assert_eq!(workflow_result["approved"], true);
+        assert_eq!(workflow_result["actionId"], preview.id);
+        assert_eq!(
+            database.workflow_action_result(
+                ASTRA_ID,
+                &preview.id,
+                "wrong-workflow-key",
+                "calendar.create_event",
+                &session.id,
+                &expected_input,
+            ),
+            Err(DatabaseError::Cognitive("workflow_action_mismatch"))
+        );
+        assert_eq!(
+            database.workflow_action_result(
+                ASTRA_ID,
+                &preview.id,
+                "calendar-action",
+                "calendar.create_event",
+                "wrong-session",
+                &expected_input,
+            ),
+            Err(DatabaseError::Cognitive("workflow_action_mismatch"))
+        );
+        assert_eq!(
+            database.workflow_action_result(
+                ASTRA_ID,
+                &preview.id,
+                "calendar-action",
+                "calendar.list_events",
+                &session.id,
+                &expected_input,
+            ),
+            Err(DatabaseError::Cognitive("workflow_action_mismatch"))
+        );
+        let mut altered_input = expected_input.clone();
+        altered_input["title"] = serde_json::json!("different action");
+        assert_eq!(
+            database.workflow_action_result(
+                ASTRA_ID,
+                &preview.id,
+                "calendar-action",
+                "calendar.create_event",
+                &session.id,
+                &altered_input,
+            ),
+            Err(DatabaseError::Cognitive("workflow_action_mismatch"))
+        );
 
         let compensated = database
             .compensate_tool_action(ToolActionCancellationRequest {

@@ -24,6 +24,9 @@ METHODS = {
     "provider.show",
     "generation.start",
     "generation.cancel",
+    "workflow.start",
+    "workflow.resume",
+    "workflow.cancel",
 }
 
 
@@ -39,7 +42,13 @@ def health_document() -> dict[str, object]:
     """Return deterministic runtime capability state without machine details."""
 
     return {
-        "capabilities": ["ollama.discovery", "ollama.chat", "generation.cancel"],
+        "capabilities": [
+            "ollama.discovery",
+            "ollama.chat",
+            "generation.cancel",
+            "workflow.checkpoint",
+            "workflow.resume",
+        ],
         "name": "aip-runtime",
         "protocolVersion": PROTOCOL_VERSION,
         "status": "ready",
