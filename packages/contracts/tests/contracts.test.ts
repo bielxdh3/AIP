@@ -303,6 +303,78 @@ describe("workflow graph contracts", () => {
     expect(validateWorkflowGraph(emptyWorkspaceInput).valid).toBe(false);
     expect(parseWorkflowGraph(emptyWorkspaceInput)).toBeNull();
   });
+
+  it("enforces the serialized graph limit using UTF-8 bytes", () => {
+    const base = graph();
+    const agents: WorkflowGraphV1["nodes"] = Array.from(
+      { length: 6 },
+      (_, index) => ({
+        id: `agent-${index + 1}`,
+        type: "agent",
+        position: { x: 280 + index * 240, y: 60 },
+        data: { prompt: "界".repeat(4_000) },
+      }),
+    );
+    const nodes: WorkflowGraphV1["nodes"] = [
+      base.nodes[0]!,
+      ...agents,
+      base.nodes[2]!,
+    ];
+    const edges: WorkflowGraphV1["edges"] = nodes
+      .slice(1)
+      .map((node, index) => ({
+        id: `step-${index + 1}`,
+        source: nodes[index]!.id,
+        target: node.id,
+      }));
+    const oversizedGraph = { ...base, nodes, edges };
+    const serializedGraph = JSON.stringify(oversizedGraph);
+
+    expect(serializedGraph.length).toBeLessThanOrEqual(32_768);
+    expect(new TextEncoder().encode(serializedGraph).length).toBeGreaterThan(
+      32_768,
+    );
+    expect(validateWorkflowGraph(oversizedGraph).valid).toBe(false);
+  });
+
+  it("enforces the serialized tool input limit using UTF-8 bytes", () => {
+    const base = graph();
+    const toolInput = {
+      kind: "workspaceOrganize" as const,
+      moves: Array.from({ length: 5 }, (_, index) => ({
+        from: `${"界".repeat(500)}-${index}`,
+        to: `${"界".repeat(500)}x-${index}`,
+      })),
+    };
+    const serializedInput = JSON.stringify(toolInput);
+    const oversizedToolGraph: WorkflowGraphV1 = {
+      ...base,
+      nodes: [
+        base.nodes[0]!,
+        {
+          id: "tool",
+          type: "tool",
+          position: { x: 280, y: 60 },
+          data: {
+            sessionId: "session-1",
+            toolId: "workspace.organize_files",
+            input: toolInput,
+          },
+        },
+        base.nodes[2]!,
+      ],
+      edges: [
+        { id: "model-tool", source: "model", target: "tool" },
+        { id: "tool-output", source: "tool", target: "output" },
+      ],
+    };
+
+    expect(serializedInput.length).toBeLessThanOrEqual(8_192);
+    expect(new TextEncoder().encode(serializedInput).length).toBeGreaterThan(
+      8_192,
+    );
+    expect(validateWorkflowGraph(oversizedToolGraph).valid).toBe(false);
+  });
 });
 
 describe("local-only gateway contracts", () => {

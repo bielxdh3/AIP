@@ -1300,6 +1300,78 @@ mod tests {
     }
 
     #[test]
+    fn workflow_graph_size_limits_count_serialized_utf8_bytes() {
+        let mut tool_graph = linear_graph();
+        let moves = (0..5)
+            .map(|index| {
+                json!({
+                    "from": format!("{}-{index}", "界".repeat(500)),
+                    "to": format!("{}x-{index}", "界".repeat(500))
+                })
+            })
+            .collect::<Vec<_>>();
+        tool_graph["nodes"][1] = json!({
+            "id": "tool",
+            "type": "tool",
+            "position": { "x": 280, "y": 60 },
+            "data": {
+                "sessionId": "session-1",
+                "toolId": "workspace.organize_files",
+                "input": { "kind": "workspaceOrganize", "moves": moves }
+            }
+        });
+        let encoded_input = serde_json::to_vec(&tool_graph["nodes"][1]["data"]["input"])
+            .expect("tool input serializes");
+        assert!(encoded_input.len() > 8_192);
+        assert!(!validate_workflow_graph(&tool_graph).valid);
+
+        let mut graph = linear_graph();
+        let mut nodes = vec![json!({
+            "id": "model",
+            "type": "model",
+            "position": { "x": 40, "y": 60 },
+            "data": {}
+        })];
+        let mut edges = Vec::new();
+        for index in 0..6 {
+            let id = format!("agent-{index}");
+            let source = if index == 0 {
+                "model".to_owned()
+            } else {
+                format!("agent-{}", index - 1)
+            };
+            nodes.push(json!({
+                "id": id,
+                "type": "agent",
+                "position": { "x": 280 + index * 240, "y": 60 },
+                "data": { "prompt": "界".repeat(4_000) }
+            }));
+            edges.push(json!({
+                "id": format!("edge-{index}"),
+                "source": source,
+                "target": id
+            }));
+        }
+        nodes.push(json!({
+            "id": "output",
+            "type": "output",
+            "position": { "x": 1_720, "y": 60 },
+            "data": { "label": "Result" }
+        }));
+        edges.push(json!({
+            "id": "edge-output",
+            "source": "agent-5",
+            "target": "output"
+        }));
+        graph["nodes"] = json!(nodes);
+        graph["edges"] = json!(edges);
+
+        let encoded_graph = serde_json::to_vec(&graph).expect("workflow graph serializes");
+        assert!(encoded_graph.len() > 32_768);
+        assert!(!validate_workflow_graph(&graph).valid);
+    }
+
+    #[test]
     fn workflow_start_can_transition_to_awaiting_approval() {
         assert!(super::workflow_transition_allowed(
             "starting",

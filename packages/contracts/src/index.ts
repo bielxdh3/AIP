@@ -3422,6 +3422,13 @@ function workflowGraphText(value: unknown, maximum: number): value is string {
   );
 }
 
+function workflowGraphSerializedByteLength(value: unknown): number {
+  const serialized = JSON.stringify(value);
+  return serialized === undefined
+    ? Number.POSITIVE_INFINITY
+    : new TextEncoder().encode(serialized).length;
+}
+
 function workflowGraphToolInputIsValid(
   value: unknown,
 ): value is ToolActionInput {
@@ -3515,7 +3522,7 @@ function workflowGraphNodeDataIsValid(
         return false;
       }
       try {
-        return JSON.stringify(value.input).length <= 8_192;
+        return workflowGraphSerializedByteLength(value.input) <= 8_192;
       } catch {
         return false;
       }
@@ -3614,8 +3621,7 @@ function validateWorkflowGraphUnsafe(value: unknown): WorkflowGraphValidation {
     };
   }
 
-  const encoded = JSON.stringify(value);
-  if (encoded.length > 32_768) {
+  if (workflowGraphSerializedByteLength(value) > 32_768) {
     return {
       valid: false,
       executable: false,
