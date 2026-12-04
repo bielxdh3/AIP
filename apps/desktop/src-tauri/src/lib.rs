@@ -111,8 +111,10 @@ use voice::{
     VoiceWakeWordRequest, VoiceWakeWordResult,
 };
 use workflows::{
-    validate_workflow_plan, WorkflowCancelRequest, WorkflowLaunch, WorkflowResumeRequest,
-    WorkflowRun, WorkflowStartRequest, MAX_WORKFLOW_DURATION_MS,
+    compile_workflow_graph, validate_workflow_plan, WorkflowCancelRequest, WorkflowGraphOperation,
+    WorkflowGraphStartRequest, WorkflowGraphValidation, WorkflowGraphValidationError,
+    WorkflowGraphValidationRequest, WorkflowLaunch, WorkflowResumeRequest, WorkflowRun,
+    WorkflowStartRequest, MAX_WORKFLOW_DURATION_MS,
 };
 
 #[tauri::command]
@@ -1189,7 +1191,14 @@ fn start_supervised_workflow(
     state: State<'_, AppState>,
     request: WorkflowStartRequest,
 ) -> Result<WorkflowLaunch, &'static str> {
-    ensure_workflow_scope(state.inner(), &request.agent_id, request.temporary_chat)?;
+    start_supervised_workflow_for_state(state.inner(), request)
+}
+
+fn start_supervised_workflow_for_state(
+    state: &AppState,
+    request: WorkflowStartRequest,
+) -> Result<WorkflowLaunch, &'static str> {
+    ensure_workflow_scope(state, &request.agent_id, request.temporary_chat)?;
     if !validate_workflow_plan(&request.steps) {
         return Err("workflow_request_invalid");
     }
@@ -1202,7 +1211,7 @@ fn start_supervised_workflow(
         .agent(&request.agent_id)
         .map_err(|error| error.code())?;
     ensure_workflow_agent_steps(
-        state.inner(),
+        state,
         &request.agent_id,
         request.temporary_chat,
         &request.steps,
@@ -1270,6 +1279,228 @@ fn start_supervised_workflow(
         expires_at: run.as_ref().map_or(expires_at, |run| run.expires_at),
         temporary_chat: request.temporary_chat,
     })
+}
+
+#[tauri::command]
+fn validate_supervised_workflow_graph(
+    state: State<'_, AppState>,
+    request: WorkflowGraphValidationRequest,
+) -> Result<WorkflowGraphValidation, &'static str> {
+    let state = state.inner();
+    ensure_workflow_scope(state, &request.agent_id, request.temporary_chat)?;
+    let database = state.database.as_ref().ok_or("operation_unavailable")?;
+    database
+        .agent(&request.agent_id)
+        .map_err(|error| error.code())?;
+
+    let validation = workflows::validate_workflow_graph(&request.graph);
+    if !validation.valid {
+        return Ok(validation);
+    }
+    if let Err(code) = ensure_workflow_graph_tool_sessions(
+        database,
+        &request.agent_id,
+        request.temporary_chat,
+        &request.graph,
+    ) {
+        return Ok(workflow_graph_runtime_error(code, false));
+    }
+    if !validation.executable {
+        return Ok(validation);
+    }
+
+    let steps = match workflow_graph_steps(
+        state,
+        &request.agent_id,
+        request.temporary_chat,
+        &request.graph,
+    ) {
+        Ok(steps) => steps,
+        Err(code) => {
+            return Ok(workflow_graph_runtime_error(
+                code,
+                code != "model_unavailable",
+            ))
+        }
+    };
+    if let Err(code) =
+        ensure_workflow_agent_steps(state, &request.agent_id, request.temporary_chat, &steps)
+    {
+        return Ok(workflow_graph_runtime_error(
+            code,
+            code != "model_unavailable",
+        ));
+    }
+    Ok(validation)
+}
+
+fn workflow_graph_runtime_error(code: &str, invalid: bool) -> WorkflowGraphValidation {
+    WorkflowGraphValidation {
+        valid: !invalid,
+        executable: false,
+        errors: vec![WorkflowGraphValidationError {
+            code: code.to_owned(),
+            node_id: None,
+            edge_id: None,
+        }],
+    }
+}
+
+fn workflow_graph_steps(
+    state: &AppState,
+    agent_id: &str,
+    temporary_chat: bool,
+    graph: &serde_json::Value,
+) -> Result<serde_json::Value, &'static str> {
+    let operations = compile_workflow_graph(graph)?;
+    let database = state.database.as_ref().ok_or("operation_unavailable")?;
+    ensure_workflow_graph_tool_sessions(database, agent_id, temporary_chat, graph)?;
+
+    let has_agent = operations
+        .iter()
+        .any(|operation| matches!(operation, WorkflowGraphOperation::Agent { .. }));
+    let agent_context = if has_agent {
+        let chat = state.chat.as_ref().ok_or("operation_unavailable")?;
+        let phase = if temporary_chat {
+            chat.temporary_state(agent_id)
+        } else {
+            chat.state(agent_id)
+        }
+        .map_err(|_| "operation_unavailable")?;
+        if !phase.selected_model_available {
+            return Err("model_unavailable");
+        }
+        let model = phase
+            .selected_model_ref
+            .as_deref()
+            .and_then(|model| model.strip_prefix("ollama:"))
+            .ok_or("model_unavailable")?;
+        Some((model.to_owned(), phase.keep_alive_minutes))
+    } else {
+        None
+    };
+
+    let mut steps = Vec::with_capacity(operations.len());
+    for operation in operations {
+        let step = match operation {
+            WorkflowGraphOperation::Agent { id, prompt } => {
+                let (model, keep_alive) = agent_context.as_ref().ok_or("model_unavailable")?;
+                json!({
+                    "id": id,
+                    "kind": "agent",
+                    "input": {
+                        "model": model,
+                        "keepAliveMinutes": keep_alive,
+                        "messages": [{ "role": "user", "content": prompt }]
+                    }
+                })
+            }
+            WorkflowGraphOperation::Retrieve { id, query } => json!({
+                "id": id,
+                "kind": "retrieve",
+                "input": { "source": "confirmed_memories", "query": query }
+            }),
+            WorkflowGraphOperation::Tool {
+                id,
+                session_id,
+                tool_id,
+                input,
+            } => json!({
+                "id": id,
+                "kind": "tool",
+                "input": { "sessionId": session_id, "toolId": tool_id, "input": input }
+            }),
+        };
+        steps.push(step);
+    }
+    let steps = serde_json::Value::Array(steps);
+    if !validate_workflow_plan(&steps) {
+        return Err("workflow_request_invalid");
+    }
+    Ok(steps)
+}
+
+fn ensure_workflow_graph_tool_sessions(
+    database: &Database,
+    agent_id: &str,
+    temporary_chat: bool,
+    graph: &serde_json::Value,
+) -> Result<(), &'static str> {
+    let nodes = graph
+        .get("nodes")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("workflow_graph_invalid")?;
+    let tool_nodes = nodes
+        .iter()
+        .filter(|node| node.get("type").and_then(serde_json::Value::as_str) == Some("tool"))
+        .collect::<Vec<_>>();
+    if tool_nodes.is_empty() {
+        return Ok(());
+    }
+    if temporary_chat {
+        return Err("tools_blocked_temporary");
+    }
+    let sessions = database
+        .list_tool_sessions(agent_id)
+        .map_err(|error| error.code())?;
+    let catalog = database.list_tool_catalog().map_err(|error| error.code())?;
+    for node in tool_nodes {
+        let data = node.get("data").ok_or("workflow_graph_invalid")?;
+        let session_id = data
+            .get("sessionId")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("workflow_graph_invalid")?;
+        let tool_id = data
+            .get("toolId")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("workflow_graph_invalid")?;
+        let session = sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .ok_or("tool_session_not_found")?;
+        if session.status != tools::ToolSessionStatus::Active {
+            return Err("tool_session_cancelled");
+        }
+        let manifest = catalog
+            .iter()
+            .find(|manifest| manifest.tool_id == tool_id)
+            .ok_or("tool_not_found")?;
+        let execution_permission = match &manifest.classification {
+            tools::ToolClassification::ReadOnly => tools::ToolPermission::ExecuteReadOnly,
+            tools::ToolClassification::StateChanging => tools::ToolPermission::ExecuteStateChanging,
+        };
+        for required in [tools::ToolPermission::Preview, execution_permission] {
+            if !session.permissions.iter().any(|permission| {
+                permission.tool_id == tool_id && permission.permission == required
+            }) {
+                return Err("tool_permission_denied");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn start_supervised_workflow_graph(
+    state: State<'_, AppState>,
+    request: WorkflowGraphStartRequest,
+) -> Result<WorkflowLaunch, &'static str> {
+    ensure_workflow_scope(state.inner(), &request.agent_id, request.temporary_chat)?;
+    let steps = workflow_graph_steps(
+        state.inner(),
+        &request.agent_id,
+        request.temporary_chat,
+        &request.graph,
+    )?;
+    start_supervised_workflow_for_state(
+        state.inner(),
+        WorkflowStartRequest {
+            agent_id: request.agent_id,
+            idempotency_key: request.idempotency_key,
+            steps,
+            temporary_chat: request.temporary_chat,
+        },
+    )
 }
 
 #[tauri::command]
@@ -3917,6 +4148,8 @@ pub fn run() {
             classify_voice_emotion,
             list_tool_catalog,
             start_supervised_workflow,
+            validate_supervised_workflow_graph,
+            start_supervised_workflow_graph,
             resume_supervised_workflow,
             cancel_supervised_workflow,
             get_supervised_workflow,
@@ -4096,12 +4329,14 @@ mod conversation_command_tests {
     use super::{
         append_public_conversation_turn_for_state, companion_transport_handler,
         complete_resource_job_for_state, emit_cognitive_candidate_for_state,
-        reserve_heavy_generation_for_state, routing_policy_or_default, runtime_binary_candidates,
-        set_custom_voice_consent_for_state, start_agent_conversation_for_state,
+        ensure_workflow_graph_tool_sessions, reserve_heavy_generation_for_state,
+        routing_policy_or_default, runtime_binary_candidates, set_custom_voice_consent_for_state,
+        start_agent_conversation_for_state, start_supervised_workflow_for_state,
         update_voice_settings_for_state, AppState, CompanionTransportState, GatewayTransportState,
         RoutingPolicy,
     };
     use crate::{
+        chat::ChatCoordinator,
         companion::{
             CompanionDeviceActionRequest, CompanionPairingConfirmationRequest,
             CompanionPairingRequest, CompanionPlatform, CompanionSessionRequest,
@@ -4115,9 +4350,12 @@ mod conversation_command_tests {
             HeavyGenerationRequest, PublicConversationTurnRequest, ResourceJobCompletionRequest,
         },
         database::{Database, ASTRA_ID, LUMA_ID},
+        orchestration::OrchestrationManager,
         overlays::OverlayInputState,
         runtime::RuntimeController,
+        tools::{ToolPermission, ToolSessionPermission, ToolSessionRequest},
         voice::{CustomVoiceConsentRequest, VoiceRuntime, VoiceSettingsRequest},
+        workflows::WorkflowStartRequest,
     };
 
     fn test_path() -> PathBuf {
@@ -4139,6 +4377,203 @@ mod conversation_command_tests {
             companion_transport: Arc::new(Mutex::new(CompanionTransportState::default())),
             gateway_transport: Arc::new(Mutex::new(GatewayTransportState::default())),
         }
+    }
+
+    fn test_state_with_chat(path: &Path) -> AppState {
+        let database = Database::initialize(path).unwrap();
+        let runtime = RuntimeController::new(PathBuf::from("test-runtime"), false);
+        let safe_mode = Arc::new(AtomicBool::new(false));
+        let chat = ChatCoordinator::new_for_test(
+            database.clone(),
+            runtime.clone(),
+            Arc::clone(&safe_mode),
+            Arc::new(Mutex::new(OrchestrationManager::default())),
+        );
+        AppState {
+            database: Some(database),
+            runtime,
+            voice_runtime: VoiceRuntime::new(),
+            chat: Some(chat),
+            safe_mode,
+            overlay_input: OverlayInputState::default(),
+            companion_transport: Arc::new(Mutex::new(CompanionTransportState::default())),
+            gateway_transport: Arc::new(Mutex::new(GatewayTransportState::default())),
+        }
+    }
+
+    #[test]
+    fn workflow_graph_rejects_an_unapproved_or_cross_agent_tool_session() {
+        let path = test_path();
+        let database = Database::initialize(&path).unwrap();
+        let owner_session = database
+            .create_tool_session(ToolSessionRequest {
+                agent_id: ASTRA_ID.into(),
+                scope_ref: "fixture:calendar/owner".into(),
+                permissions: vec![ToolSessionPermission {
+                    tool_id: "calendar.list_events".into(),
+                    permission: ToolPermission::Preview,
+                }],
+                idempotency_key: "workflow-graph-owner-tool".into(),
+                temporary_chat: false,
+            })
+            .expect("preview-only tool session should be created");
+        let authorized_session = database
+            .create_tool_session(ToolSessionRequest {
+                agent_id: ASTRA_ID.into(),
+                scope_ref: "fixture:calendar/owner".into(),
+                permissions: vec![
+                    ToolSessionPermission {
+                        tool_id: "calendar.list_events".into(),
+                        permission: ToolPermission::Preview,
+                    },
+                    ToolSessionPermission {
+                        tool_id: "calendar.list_events".into(),
+                        permission: ToolPermission::ExecuteReadOnly,
+                    },
+                ],
+                idempotency_key: "workflow-graph-authorized-tool".into(),
+                temporary_chat: false,
+            })
+            .expect("authorized tool session should be created");
+        let other_session = database
+            .create_tool_session(ToolSessionRequest {
+                agent_id: LUMA_ID.into(),
+                scope_ref: "fixture:calendar/owner".into(),
+                permissions: vec![
+                    ToolSessionPermission {
+                        tool_id: "calendar.list_events".into(),
+                        permission: ToolPermission::Preview,
+                    },
+                    ToolSessionPermission {
+                        tool_id: "calendar.list_events".into(),
+                        permission: ToolPermission::ExecuteReadOnly,
+                    },
+                ],
+                idempotency_key: "workflow-graph-other-tool".into(),
+                temporary_chat: false,
+            })
+            .expect("other-agent tool session should be created");
+        let graph_for = |session_id: &str, tool_id: &str| {
+            serde_json::json!({
+                "schemaVersion": "aip.workflow.graph/v1",
+                "name": "Tool graph",
+                "nodes": [
+                    { "id": "model", "type": "model", "position": { "x": 0, "y": 0 }, "data": {} },
+                    { "id": "tool", "type": "tool", "position": { "x": 200, "y": 0 }, "data": { "sessionId": session_id, "toolId": tool_id, "input": { "date": "2026-12-02" } } },
+                    { "id": "output", "type": "output", "position": { "x": 400, "y": 0 }, "data": { "label": "Result" } }
+                ],
+                "edges": [
+                    { "id": "model-tool", "source": "model", "target": "tool" },
+                    { "id": "tool-output", "source": "tool", "target": "output" }
+                ]
+            })
+        };
+
+        assert_eq!(
+            ensure_workflow_graph_tool_sessions(
+                &database,
+                ASTRA_ID,
+                false,
+                &graph_for(&owner_session.id, "calendar.list_events"),
+            ),
+            Err("tool_permission_denied")
+        );
+        assert!(ensure_workflow_graph_tool_sessions(
+            &database,
+            ASTRA_ID,
+            false,
+            &graph_for(&authorized_session.id, "calendar.list_events"),
+        )
+        .is_ok());
+        assert_eq!(
+            ensure_workflow_graph_tool_sessions(
+                &database,
+                ASTRA_ID,
+                false,
+                &graph_for(&authorized_session.id, "calendar.create_event"),
+            ),
+            Err("tool_permission_denied")
+        );
+        assert_eq!(
+            ensure_workflow_graph_tool_sessions(
+                &database,
+                ASTRA_ID,
+                false,
+                &graph_for(&other_session.id, "calendar.list_events"),
+            ),
+            Err("tool_session_not_found")
+        );
+        cleanup(&path);
+    }
+
+    #[test]
+    fn temporary_workflow_flag_mismatch_is_rejected_without_persistence() {
+        let path = test_path();
+        let state = test_state_with_chat(&path);
+        state
+            .chat
+            .as_ref()
+            .unwrap()
+            .start_temporary(ASTRA_ID)
+            .expect("temporary chat should start");
+        let request = WorkflowStartRequest {
+            agent_id: ASTRA_ID.into(),
+            idempotency_key: "workflow-temp-mismatch".into(),
+            steps: serde_json::json!([{
+                "id": "retrieve",
+                "kind": "retrieve",
+                "input": { "source": "confirmed_memories", "query": "test" }
+            }]),
+            temporary_chat: false,
+        };
+
+        assert!(matches!(
+            start_supervised_workflow_for_state(&state, request),
+            Err("conversation_temporary_blocked")
+        ));
+        assert!(state
+            .database
+            .as_ref()
+            .unwrap()
+            .list_workflow_runs(ASTRA_ID)
+            .unwrap()
+            .is_empty());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn temporary_workflow_runs_are_not_persisted() {
+        let path = test_path();
+        let state = test_state_with_chat(&path);
+        state
+            .chat
+            .as_ref()
+            .unwrap()
+            .start_temporary(ASTRA_ID)
+            .expect("temporary chat should start");
+        let request = WorkflowStartRequest {
+            agent_id: ASTRA_ID.into(),
+            idempotency_key: "workflow-temp-no-persist".into(),
+            steps: serde_json::json!([{
+                "id": "retrieve",
+                "kind": "retrieve",
+                "input": { "source": "confirmed_memories", "query": "test" }
+            }]),
+            temporary_chat: true,
+        };
+
+        assert!(matches!(
+            start_supervised_workflow_for_state(&state, request),
+            Err("runtime_unavailable")
+        ));
+        assert!(state
+            .database
+            .as_ref()
+            .unwrap()
+            .list_workflow_runs(ASTRA_ID)
+            .unwrap()
+            .is_empty());
+        cleanup(&path);
     }
 
     fn temporary_workflow_checkpoint(status: &str) -> serde_json::Value {

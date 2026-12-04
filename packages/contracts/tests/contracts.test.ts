@@ -22,6 +22,9 @@ import {
   parseToolAction,
   parseToolActionInput,
   parseWorkflowCheckpointEvent,
+  parseWorkflowGraph,
+  serializeWorkflowGraph,
+  validateWorkflowGraph,
   parseToolAudit,
   parseToolCatalog,
   parseToolSession,
@@ -96,6 +99,7 @@ import {
   parseGatewayTransfer,
   parseGatewayTransfers,
 } from "../src/index";
+import type { WorkflowGraphV1 } from "../src/index";
 
 describe("runtime contracts", () => {
   it("allows deterministic safe-mode transitions", () => {
@@ -124,6 +128,252 @@ describe("runtime contracts", () => {
         result: { name: "aip-runtime", status: "ready", protocolVersion: 99 },
       }),
     ).toBeNull();
+  });
+});
+
+describe("workflow graph contracts", () => {
+  const graph = (): WorkflowGraphV1 => ({
+    schemaVersion: "aip.workflow.graph/v1" as const,
+    name: "Linear example",
+    nodes: [
+      { id: "model", type: "model", position: { x: 40, y: 60 }, data: {} },
+      {
+        id: "agent",
+        type: "agent",
+        position: { x: 280, y: 60 },
+        data: { prompt: "Summarize the request." },
+      },
+      {
+        id: "output",
+        type: "output",
+        position: { x: 520, y: 60 },
+        data: { label: "Result" },
+      },
+    ],
+    edges: [
+      { id: "model-agent", source: "model", target: "agent" },
+      { id: "agent-output", source: "agent", target: "output" },
+    ],
+  });
+
+  it("parses and round-trips a versioned workflow graph", () => {
+    const value = graph();
+
+    expect(parseWorkflowGraph(value)).toEqual(value);
+    expect(validateWorkflowGraph(value)).toEqual({
+      valid: true,
+      executable: true,
+      errors: [],
+    });
+    expect(JSON.parse(serializeWorkflowGraph(value))).toEqual(value);
+  });
+
+  it("workflow graph rejects duplicate IDs, dangling edges, unknown nodes, and cycles", () => {
+    const duplicateId = graph();
+    duplicateId.nodes.push({
+      id: "agent",
+      type: "output",
+      position: { x: 0, y: 200 },
+      data: { label: "Duplicate" },
+    });
+
+    const danglingEdge = graph();
+    danglingEdge.edges[0] = {
+      ...danglingEdge.edges[0]!,
+      target: "missing",
+    };
+
+    const unknownNode = graph();
+    unknownNode.nodes[1] = {
+      id: "unknown",
+      type: "unapproved",
+      position: { x: 280, y: 60 },
+      data: {},
+    } as unknown as WorkflowGraphV1["nodes"][number];
+
+    const cycle = graph();
+    cycle.edges.push({ id: "output-model", source: "output", target: "model" });
+
+    for (const invalid of [duplicateId, danglingEdge, unknownNode, cycle]) {
+      expect(validateWorkflowGraph(invalid).valid).toBe(false);
+      expect(parseWorkflowGraph(invalid)).toBeNull();
+    }
+  });
+
+  it("workflow graph reports a branch structurally valid but not executable", () => {
+    const base = graph();
+    const value: WorkflowGraphV1 = {
+      ...graph(),
+      nodes: [
+        base.nodes[0]!,
+        {
+          id: "branch",
+          type: "branch",
+          position: { x: 260, y: 60 },
+          data: { condition: "Describe a future branch." },
+        },
+        base.nodes[1]!,
+        base.nodes[2]!,
+      ],
+      edges: [
+        { id: "model-branch", source: "model", target: "branch" },
+        {
+          id: "branch-agent",
+          source: "branch",
+          target: "agent",
+          sourceHandle: "true",
+        },
+        {
+          id: "branch-output",
+          source: "branch",
+          target: "output",
+          sourceHandle: "false",
+        },
+        { id: "agent-output", source: "agent", target: "output" },
+      ],
+    };
+
+    expect(parseWorkflowGraph(value)).not.toBeNull();
+    expect(validateWorkflowGraph(value)).toEqual({
+      valid: true,
+      executable: false,
+      errors: [{ code: "workflow_graph_branch_unsupported", nodeId: "branch" }],
+    });
+    expect(JSON.parse(serializeWorkflowGraph(value))).toEqual(value);
+  });
+
+  it("workflow graph rejects model override data", () => {
+    const value = graph();
+    value.nodes[0] = {
+      ...value.nodes[0]!,
+      data: { modelId: "ollama:unselected" },
+    } as unknown as WorkflowGraphV1["nodes"][number];
+
+    expect(validateWorkflowGraph(value).valid).toBe(false);
+    expect(parseWorkflowGraph(value)).toBeNull();
+  });
+
+  it("workflow graph accepts current tool identifiers and rejects malformed tool input", () => {
+    const base = graph();
+    const makeToolGraph = (
+      input: unknown,
+      toolId = "calendar.list_events",
+    ): unknown => ({
+      ...base,
+      nodes: [
+        base.nodes[0]!,
+        {
+          id: "agent",
+          type: "tool",
+          position: { x: 280, y: 60 },
+          data: {
+            sessionId: "session-1",
+            toolId,
+            input,
+          },
+        },
+        base.nodes[2]!,
+      ],
+    });
+    const valid = makeToolGraph({ kind: "calendarList", date: "2026-12-02" });
+    const malformed = makeToolGraph({});
+    const mismatchedTool = makeToolGraph({
+      kind: "calendarCreate",
+      title: "Fixture event",
+      date: "2026-12-02",
+      start: "10:00",
+      end: "11:00",
+    });
+    const emptyWorkspaceInput = makeToolGraph(
+      { kind: "workspaceInspect", relativePaths: [] },
+      "workspace.inspect_scope",
+    );
+    const validWorkspaceInput = makeToolGraph(
+      { kind: "workspaceInspect", relativePaths: ["reports/summary.md"] },
+      "workspace.inspect_scope",
+    );
+
+    expect(validateWorkflowGraph(valid).valid).toBe(true);
+    expect(validateWorkflowGraph(malformed).valid).toBe(false);
+    expect(parseWorkflowGraph(malformed)).toBeNull();
+    expect(validateWorkflowGraph(mismatchedTool).valid).toBe(false);
+    expect(parseWorkflowGraph(mismatchedTool)).toBeNull();
+    expect(validateWorkflowGraph(validWorkspaceInput).valid).toBe(true);
+    expect(parseWorkflowGraph(validWorkspaceInput)).not.toBeNull();
+    expect(validateWorkflowGraph(emptyWorkspaceInput).valid).toBe(false);
+    expect(parseWorkflowGraph(emptyWorkspaceInput)).toBeNull();
+  });
+
+  it("enforces the serialized graph limit using UTF-8 bytes", () => {
+    const base = graph();
+    const agents: WorkflowGraphV1["nodes"] = Array.from(
+      { length: 6 },
+      (_, index) => ({
+        id: `agent-${index + 1}`,
+        type: "agent",
+        position: { x: 280 + index * 240, y: 60 },
+        data: { prompt: "界".repeat(4_000) },
+      }),
+    );
+    const nodes: WorkflowGraphV1["nodes"] = [
+      base.nodes[0]!,
+      ...agents,
+      base.nodes[2]!,
+    ];
+    const edges: WorkflowGraphV1["edges"] = nodes
+      .slice(1)
+      .map((node, index) => ({
+        id: `step-${index + 1}`,
+        source: nodes[index]!.id,
+        target: node.id,
+      }));
+    const oversizedGraph = { ...base, nodes, edges };
+    const serializedGraph = JSON.stringify(oversizedGraph);
+
+    expect(serializedGraph.length).toBeLessThanOrEqual(32_768);
+    expect(new TextEncoder().encode(serializedGraph).length).toBeGreaterThan(
+      32_768,
+    );
+    expect(validateWorkflowGraph(oversizedGraph).valid).toBe(false);
+  });
+
+  it("enforces the serialized tool input limit using UTF-8 bytes", () => {
+    const base = graph();
+    const toolInput = {
+      kind: "workspaceOrganize" as const,
+      moves: Array.from({ length: 5 }, (_, index) => ({
+        from: `${"界".repeat(500)}-${index}`,
+        to: `${"界".repeat(500)}x-${index}`,
+      })),
+    };
+    const serializedInput = JSON.stringify(toolInput);
+    const oversizedToolGraph: WorkflowGraphV1 = {
+      ...base,
+      nodes: [
+        base.nodes[0]!,
+        {
+          id: "tool",
+          type: "tool",
+          position: { x: 280, y: 60 },
+          data: {
+            sessionId: "session-1",
+            toolId: "workspace.organize_files",
+            input: toolInput,
+          },
+        },
+        base.nodes[2]!,
+      ],
+      edges: [
+        { id: "model-tool", source: "model", target: "tool" },
+        { id: "tool-output", source: "tool", target: "output" },
+      ],
+    };
+
+    expect(serializedInput.length).toBeLessThanOrEqual(8_192);
+    expect(new TextEncoder().encode(serializedInput).length).toBeGreaterThan(
+      8_192,
+    );
+    expect(validateWorkflowGraph(oversizedToolGraph).valid).toBe(false);
   });
 });
 

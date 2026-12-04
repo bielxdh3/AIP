@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { PhaseOneState } from "@aip/contracts";
+import type { PhaseOneState, WorkflowGraphV1 } from "@aip/contracts";
 import { OPEN_AGENT_CONVERSATIONS_EVENT } from "./agent-navigation";
 import App from "./App";
 import { ThemeProvider } from "./theme";
@@ -18,6 +18,20 @@ const { invoke, listen, usePhaseOne } = vi.hoisted(() => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
 vi.mock("./use-phase-one", () => ({ usePhaseOne }));
+vi.mock("@xyflow/react", () => ({
+  ReactFlow: ({ children }: { children?: ReactNode }) => (
+    <div className="react-flow-test-canvas">{children}</div>
+  ),
+  Background: () => null,
+  Controls: () => null,
+  Handle: () => null,
+  Position: { Left: "left", Right: "right" },
+  ReactFlowProvider: ({ children }: { children?: ReactNode }) => children,
+  addEdge: (
+    edge: { source?: string | null; target?: string | null },
+    edges: unknown[],
+  ) => [...edges, { ...edge, id: `${edge.source}-${edge.target}` }],
+}));
 
 const conversations = [
   {
@@ -61,6 +75,97 @@ const phase = {
 } as unknown as PhaseOneState;
 let currentPhase = phase;
 let listedConversations = conversations;
+
+const workflowGraph: WorkflowGraphV1 = {
+  schemaVersion: "aip.workflow.graph/v1",
+  name: "Fluxo de aprovaÃ§Ã£o",
+  nodes: [
+    { id: "model", type: "model", position: { x: 40, y: 60 }, data: {} },
+    {
+      id: "tool",
+      type: "tool",
+      position: { x: 280, y: 60 },
+      data: {
+        sessionId: "session-1",
+        toolId: "calendar.create_event",
+        input: {
+          kind: "calendarCreate",
+          title: "RevisÃ£o",
+          date: "2026-12-05",
+          start: "10:00",
+          end: "11:00",
+        },
+      },
+    },
+    {
+      id: "output",
+      type: "output",
+      position: { x: 520, y: 60 },
+      data: { label: "Resultado" },
+    },
+  ],
+  edges: [
+    { id: "model-tool", source: "model", target: "tool" },
+    { id: "tool-output", source: "tool", target: "output" },
+  ],
+};
+
+const approvedCalendarManifest = {
+  toolId: "calendar.create_event",
+  manifestVersion: 1,
+  name: "Criar evento",
+  classification: "state_changing",
+  adapterKind: "calendar_mock",
+  scopeKind: "calendar",
+  requiresSecondConfirmation: true,
+  capabilities: ["calendar.create"],
+  updatedAt: 1,
+};
+
+const activeCalendarSession = {
+  id: "session-1",
+  agentId: "agent",
+  scopeRef: "fixture:calendar/owner",
+  status: "active",
+  permissions: [
+    { toolId: "calendar.create_event", permission: "preview" },
+    { toolId: "calendar.create_event", permission: "execute_state_changing" },
+  ],
+  createdAt: 1,
+  updatedAt: 1,
+};
+
+const calendarAction = {
+  id: "action-1",
+  sessionId: "session-1",
+  agentId: "agent",
+  toolId: "calendar.create_event",
+  classification: "state_changing",
+  input:
+    workflowGraph.nodes[1]?.data && "input" in workflowGraph.nodes[1].data
+      ? workflowGraph.nodes[1].data.input
+      : {
+          kind: "calendarCreate",
+          title: "RevisÃ£o",
+          date: "2026-12-05",
+          start: "10:00",
+          end: "11:00",
+        },
+  summary: "Criar evento de calendÃ¡rio",
+  affectedResources: ["calendar:fixture"],
+  exactEffect: "Cria um evento local fixture.",
+  status: "previewed",
+  dryRun: false,
+  requiresOwnerApproval: true,
+  requiresSecondConfirmation: true,
+  ownerApproved: false,
+  secondConfirmed: false,
+  result: null,
+  compensation: null,
+  code: null,
+  createdAt: 1,
+  updatedAt: 1,
+};
 
 const snapshot = {
   appVersion: "0.2.2",
@@ -107,7 +212,7 @@ describe("App conversation navigation integration", () => {
     vi.clearAllMocks();
   });
 
-  async function renderApp() {
+  async function renderApp(options: { selectedModel?: string | null } = {}) {
     (
       globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
     ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -124,10 +229,30 @@ describe("App conversation navigation integration", () => {
         return Promise.resolve(listedConversations);
       if (command === "get_phase_one_state") return Promise.resolve(phase);
       if (command === "load_pixel_document") return Promise.resolve("{}");
+      if (command === "validate_supervised_workflow_graph")
+        return Promise.resolve({ valid: true, executable: true, errors: [] });
+      if (command === "start_supervised_workflow_graph")
+        return Promise.resolve({
+          runId: "run-1",
+          status: "starting",
+          expiresAt: Date.now() + 120_000,
+          temporaryChat: false,
+        });
+      if (command === "list_tool_catalog") return Promise.resolve([]);
+      if (command === "list_tool_sessions") return Promise.resolve([]);
+      if (command === "list_tool_audit") return Promise.resolve([]);
+      if (command === "list_workspace_roots") return Promise.resolve([]);
       if (command.startsWith("list_")) return Promise.resolve([]);
       return Promise.resolve(undefined);
     });
     currentPhase = phase;
+    if (options.selectedModel) {
+      currentPhase = {
+        ...phase,
+        selectedModelRef: options.selectedModel,
+        selectedModelAvailable: true,
+      } as PhaseOneState;
+    }
     listedConversations = conversations;
     usePhaseOne.mockImplementation(() => ({
       phase: currentPhase,
@@ -161,6 +286,59 @@ describe("App conversation navigation integration", () => {
         payload: { eventType: "conversation-list.changed", agentId },
       });
     }
+  }
+
+  async function openWorkflowWorkspace() {
+    const button = [
+      ...(container?.querySelectorAll<HTMLButtonElement>(
+        ".sidebar-secondary button",
+      ) ?? []),
+    ].find((candidate) => candidate.textContent?.trim() === "Fluxos");
+    if (button === undefined)
+      throw new Error("Missing Fluxos workspace button");
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+
+  function changeValue(
+    element: HTMLInputElement | HTMLTextAreaElement,
+    value: string,
+  ) {
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(element),
+        "value",
+      )?.set;
+      setter?.call(element, value);
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+
+  async function clickButton(name: string) {
+    const button = [...(container?.querySelectorAll("button") ?? [])].find(
+      (candidate) => candidate.textContent?.trim() === name,
+    );
+    if (button === undefined) throw new Error(`Missing button: ${name}`);
+    await act(async () => {
+      button.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    return button;
+  }
+
+  async function emitWorkflowCheckpoint(payload: unknown) {
+    await act(async () => {
+      for (const callback of listeners.get("workflow-checkpoint") ?? []) {
+        callback({ payload });
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+    });
   }
 
   it("renders the restored PhaseOneState conversation as the active row", async () => {
@@ -436,6 +614,371 @@ describe("App conversation navigation integration", () => {
     expect(
       activeRow()?.querySelector(".conversation-list-select")?.textContent,
     ).toContain("Conversa secundária");
+  });
+
+  it("renders the Fluxos workspace from the sidebar", async () => {
+    await renderApp();
+    await openWorkflowWorkspace();
+    expect(container?.querySelector(".workflow-editor")).not.toBeNull();
+  });
+
+  it("starts only Rust-validated flows", async () => {
+    await renderApp();
+    await openWorkflowWorkspace();
+    let validations = 0;
+    invoke.mockImplementation((command: string) => {
+      if (command === "validate_supervised_workflow_graph") {
+        validations += 1;
+        return Promise.resolve(
+          validations === 1
+            ? {
+                valid: false,
+                executable: false,
+                errors: [{ code: "bad_graph" }],
+              }
+            : { valid: true, executable: true, errors: [] },
+        );
+      }
+      if (command === "start_supervised_workflow_graph")
+        return Promise.resolve({
+          runId: "run-1",
+          status: "starting",
+          expiresAt: Date.now() + 60_000,
+          temporaryChat: false,
+        });
+      return Promise.resolve(undefined);
+    });
+    await clickButton("Executar fluxo");
+    expect(
+      invoke.mock.calls.some(
+        ([name]) => name === "start_supervised_workflow_graph",
+      ),
+    ).toBe(false);
+    await clickButton("Executar fluxo");
+    const start = invoke.mock.calls.find(
+      ([name]) => name === "start_supervised_workflow_graph",
+    );
+    expect(start?.[1]).toEqual({
+      request: expect.objectContaining({
+        agentId: "agent",
+        temporaryChat: false,
+      }),
+    });
+  });
+
+  it("import and export never call Tauri workflow start", async () => {
+    await renderApp();
+    await openWorkflowWorkspace();
+    await clickButton("Exportar fluxo");
+    await clickButton("Importar fluxo");
+    expect(
+      invoke.mock.calls.some(
+        ([name]) => name === "start_supervised_workflow_graph",
+      ),
+    ).toBe(false);
+  });
+
+  it("does not resume an expired retrieval checkpoint", async () => {
+    await renderApp();
+    await openWorkflowWorkspace();
+    await emitWorkflowCheckpoint({
+      requestId: "event-expired",
+      runId: "run-expired",
+      agentId: "agent",
+      status: "awaiting_rust",
+      temporaryChat: false,
+      checkpoint: {
+        runId: "run-expired",
+        agentId: "agent",
+        temporaryChat: false,
+        expiresAtMs: Date.now() - 1,
+        steps: [
+          {
+            id: "retrieve",
+            kind: "retrieve",
+            input: { source: "confirmed_memories", query: "x" },
+          },
+        ],
+        cursor: 0,
+        results: [],
+        status: "awaiting_rust",
+        pendingStep: {
+          id: "retrieve",
+          kind: "retrieve",
+          input: { source: "confirmed_memories", query: "x" },
+        },
+        resumeResult: null,
+        errorCode: null,
+      },
+    });
+    expect(
+      invoke.mock.calls.some(([name]) => name === "resume_supervised_workflow"),
+    ).toBe(false);
+    expect(container?.textContent).toContain("checkpoint expirado");
+  });
+
+  it("keeps the workflow model read-only and bound to the Rust selection", async () => {
+    await renderApp({ selectedModel: "ollama:llama3.2" });
+    await openWorkflowWorkspace();
+    expect(container?.textContent).toContain("ollama:llama3.2");
+    expect(container?.textContent).toContain(
+      "O modelo \u00e9 definido pela sele\u00e7\u00e3o atual do AIP e n\u00e3o pode ser alterado no fluxo.",
+    );
+    await clickButton("Executar fluxo");
+    const call = invoke.mock.calls.find(
+      ([name]) => name === "start_supervised_workflow_graph",
+    );
+    const graph = (call?.[1] as { request?: { graph?: WorkflowGraphV1 } })
+      ?.request?.graph;
+    expect(graph?.nodes.find((node) => node.type === "model")?.data).toEqual(
+      {},
+    );
+    expect(JSON.stringify(graph)).not.toContain("modelId");
+  });
+
+  it("renders workflow results as untrusted plain text", async () => {
+    await renderApp();
+    await openWorkflowWorkspace();
+    const hostile = "<img src=x onerror=alert(1)>";
+    await emitWorkflowCheckpoint({
+      requestId: "event-done",
+      runId: "run-done",
+      agentId: "agent",
+      status: "completed",
+      temporaryChat: false,
+      checkpoint: {
+        runId: "run-done",
+        agentId: "agent",
+        temporaryChat: false,
+        expiresAtMs: Date.now() + 60_000,
+        steps: [{ id: "agent-step", kind: "agent", input: { messages: [] } }],
+        cursor: 1,
+        results: [{ stepId: "agent-step", value: { text: hostile } }],
+        status: "completed",
+        pendingStep: null,
+        resumeResult: null,
+        errorCode: null,
+      },
+    });
+    const results = container?.querySelector<HTMLElement>(
+      "[aria-label='Resultados do fluxo']",
+    );
+    expect(results?.textContent).toContain(hostile);
+    expect(results?.querySelector("img")).toBeNull();
+  });
+
+  it("requires explicit Owner actions for a workflow tool checkpoint", async () => {
+    await renderApp();
+    await openWorkflowWorkspace();
+    const jsonInput = container?.querySelector<HTMLTextAreaElement>(
+      '[aria-label="JSON do fluxo"]',
+    );
+    if (jsonInput === null || jsonInput === undefined)
+      throw new Error("Missing workflow JSON input");
+    changeValue(jsonInput, JSON.stringify(workflowGraph));
+    await clickButton("Importar fluxo");
+    await clickButton("Executar fluxo");
+
+    const checkpointInput = {
+      kind: "calendarCreate",
+      title: "Revisão",
+      date: "2026-12-05",
+      start: "10:00",
+      end: "11:00",
+    };
+    invoke.mockImplementation(
+      (command: string, args?: Record<string, unknown>) => {
+        if (command === "get_app_snapshot") return Promise.resolve(snapshot);
+        if (command === "list_agent_conversations")
+          return Promise.resolve(listedConversations);
+        if (command === "list_tool_catalog")
+          return Promise.resolve([approvedCalendarManifest]);
+        if (command === "list_tool_sessions")
+          return Promise.resolve([activeCalendarSession]);
+        if (command === "list_tool_audit" || command === "list_workspace_roots")
+          return Promise.resolve([]);
+        if (command === "preview_tool_action")
+          return Promise.resolve({
+            ...calendarAction,
+            id: String(args?.idempotencyKey).includes("run-denied")
+              ? "action-2"
+              : "action-1",
+            input: checkpointInput,
+          });
+        if (command === "approve_tool_action")
+          return Promise.resolve({
+            ...calendarAction,
+            id: args?.actionId,
+            input: checkpointInput,
+            status: args?.approved === false ? "rejected" : "approved",
+            ownerApproved: args?.approved === true,
+          });
+        if (command === "confirm_tool_action")
+          return Promise.resolve({
+            ...calendarAction,
+            input: checkpointInput,
+            status: "confirmed",
+            ownerApproved: true,
+            secondConfirmed: true,
+          });
+        if (command === "execute_tool_action")
+          return Promise.resolve({
+            ...calendarAction,
+            input: checkpointInput,
+            status: "executed",
+            ownerApproved: true,
+            secondConfirmed: true,
+            result: {
+              status: "executed",
+              output: "Created fixture event",
+              changed: false,
+              untrusted: true,
+            },
+          });
+        if (command === "resume_supervised_workflow")
+          return Promise.resolve({
+            runId: "run-tool",
+            status: "running",
+            expiresAt: Date.now() + 60_000,
+            temporaryChat: false,
+          });
+        return Promise.resolve(undefined);
+      },
+    );
+
+    await emitWorkflowCheckpoint({
+      requestId: "event-awaiting-tool",
+      runId: "run-tool",
+      agentId: "agent",
+      status: "awaiting_approval",
+      temporaryChat: false,
+      checkpoint: {
+        runId: "run-tool",
+        agentId: "agent",
+        temporaryChat: false,
+        expiresAtMs: Date.now() + 60_000,
+        steps: [
+          {
+            id: "tool",
+            kind: "tool",
+            input: {
+              sessionId: "session-1",
+              toolId: "calendar.create_event",
+              input: checkpointInput,
+            },
+          },
+        ],
+        cursor: 0,
+        results: [],
+        status: "awaiting_approval",
+        pendingStep: {
+          id: "tool",
+          kind: "tool",
+          input: {
+            sessionId: "session-1",
+            toolId: "calendar.create_event",
+            input: checkpointInput,
+          },
+        },
+        resumeResult: null,
+        errorCode: null,
+      },
+    });
+
+    await clickButton("Gerar prévia limitada");
+    const preview = invoke.mock.calls.find(
+      ([name]) => name === "preview_tool_action",
+    );
+    expect(preview?.[1]).toEqual(
+      expect.objectContaining({
+        sessionId: "session-1",
+        toolId: "calendar.create_event",
+        input: checkpointInput,
+        idempotencyKey: "wf:run-tool:tool",
+      }),
+    );
+    expect(
+      invoke.mock.calls.some(([name]) => name === "execute_tool_action"),
+    ).toBe(false);
+    expect(
+      invoke.mock.calls.some(([name]) => name === "resume_supervised_workflow"),
+    ).toBe(false);
+
+    await clickButton("Aprovar como Owner");
+    expect(
+      invoke.mock.calls.some(([name]) => name === "execute_tool_action"),
+    ).toBe(false);
+    await clickButton("Confirmar segunda vez");
+    expect(
+      invoke.mock.calls.some(([name]) => name === "execute_tool_action"),
+    ).toBe(false);
+    await clickButton("Executar mock explicitamente");
+    const resume = invoke.mock.calls.find(
+      ([name]) => name === "resume_supervised_workflow",
+    );
+    expect(resume?.[1]).toEqual({
+      request: {
+        agentId: "agent",
+        runId: "run-tool",
+        temporaryChat: false,
+        actionId: "action-1",
+      },
+    });
+
+    await emitWorkflowCheckpoint({
+      requestId: "event-awaiting-tool-denial",
+      runId: "run-denied",
+      agentId: "agent",
+      status: "awaiting_approval",
+      temporaryChat: false,
+      checkpoint: {
+        runId: "run-denied",
+        agentId: "agent",
+        temporaryChat: false,
+        expiresAtMs: Date.now() + 60_000,
+        steps: [
+          {
+            id: "tool-deny",
+            kind: "tool",
+            input: {
+              sessionId: "session-1",
+              toolId: "calendar.create_event",
+              input: checkpointInput,
+            },
+          },
+        ],
+        cursor: 0,
+        results: [],
+        status: "awaiting_approval",
+        pendingStep: {
+          id: "tool-deny",
+          kind: "tool",
+          input: {
+            sessionId: "session-1",
+            toolId: "calendar.create_event",
+            input: checkpointInput,
+          },
+        },
+        resumeResult: null,
+        errorCode: null,
+      },
+    });
+    await clickButton("Gerar prévia limitada");
+    await clickButton("Recusar ação");
+    const rejectedResume = invoke.mock.calls.find(
+      ([name, args]) =>
+        name === "resume_supervised_workflow" &&
+        (args as { request?: { runId?: string } })?.request?.runId ===
+          "run-denied",
+    );
+    expect(rejectedResume?.[1]).toEqual({
+      request: {
+        agentId: "agent",
+        runId: "run-denied",
+        temporaryChat: false,
+        actionId: "action-2",
+      },
+    });
   });
 
   it("uses the overlay conversation and clears selection when starting a draft", async () => {
