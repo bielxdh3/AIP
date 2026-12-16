@@ -1,35 +1,7 @@
 # Support
 
-AIP is under active development and does not provide a commercial support SLA.
+AIP development ended on December 16, 2026. The project is no longer maintained and does not offer support, bug fixes, or feature requests.
 
-## Bugs
+For historical setup and usage information, see [README.md](README.md), [Windows setup](docs/WINDOWS_SETUP.md), and [known limitations](docs/KNOWN_LIMITATIONS.md).
 
-Use the GitHub bug-report form with:
-
-- AIP version or commit;
-- operating system;
-- affected component;
-- reproduction steps;
-- relevant runtime/model information;
-- sanitized logs when useful.
-
-Remove credentials, private conversations, memories, local databases, personal paths, and other sensitive data before posting.
-
-## Feature requests
-
-Use the feature-request form and explain the user problem first. Keep roadmap proposals separate from bug reports.
-
-## Setup and usage
-
-Start with:
-
-- [README.md](README.md)
-- [docs/WINDOWS_SETUP.md](docs/WINDOWS_SETUP.md)
-- [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md)
-- [docs/ROADMAP.md](docs/ROADMAP.md)
-
-If the documentation does not answer the problem, open an issue with the minimum safe information needed to reproduce it.
-
-## Security
-
-Do not report vulnerabilities in a public support issue. Follow [SECURITY.md](SECURITY.md).
+Do not publish credentials, private conversations, memories, databases, personal paths, or other sensitive information. See [SECURITY.md](SECURITY.md) for security guidance.
