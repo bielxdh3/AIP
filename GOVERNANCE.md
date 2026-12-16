@@ -1,6 +1,6 @@
 # Governance
 
-AIP currently uses a maintainer-led governance model.
+AIP development ended on December 16, 2026. The maintainer-led governance model below is preserved for historical reference; new contributions, releases, and roadmap work are no longer planned.
 
 ## Maintainer
 
@@ -24,8 +24,8 @@ Releases should satisfy the applicable gates in [docs/RELEASE_CHECKLIST.md](docs
 
 ## Contributions
 
-Contributions are welcome, but a technically valid change may still be declined when it conflicts with project scope, trust boundaries, maintainability, or the current roadmap.
+While active, AIP welcomed contributions subject to project scope, trust boundaries, maintainability, and the roadmap. Contributions are no longer accepted.
 
 ## Governance changes
 
-This file may evolve as sustained contribution volume or additional maintainers make a broader model useful.
+No further governance changes are planned.
