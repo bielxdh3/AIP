@@ -1,4 +1,6 @@
-# AIP Roadmap
+# AIP Roadmap (historical)
+
+> **Development discontinued — December 16, 2026.** This document preserves the original roadmap and recorded phase statuses. Pending work is no longer planned; no future milestones or releases are promised.
 
 ## Historical v0.1 phase status
 
