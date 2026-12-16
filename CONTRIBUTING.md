@@ -1,6 +1,6 @@
 # Contributing to AIP
 
-Thanks for helping improve AIP.
+**Development discontinued (December 16, 2026).** This project is no longer accepting contributions or pull requests. The guidelines below are retained for historical reference and may be useful to independent forks.
 
 AIP is a local-first desktop system with explicit privacy, persistence, process, permission, and model-runtime boundaries. Contributions should preserve those boundaries and remain small enough to review with evidence.
 
