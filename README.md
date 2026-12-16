@@ -6,19 +6,24 @@
 
 Local-first 2D agents with their own identity, memory, conversations, model, and persistent fictional state.
 
-[![Status](https://img.shields.io/badge/status-active%20development-orange)](#project-status)
+[![Status](https://img.shields.io/badge/status-discontinued-lightgrey)](#project-status)
 [![Version](https://img.shields.io/badge/stable%20baseline-v0.1.0-blue)](#project-status)
-[![CI](https://github.com/bielxdh3/AIP/actions/workflows/ci.yml/badge.svg)](https://github.com/bielxdh3/AIP/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4)](#requirements)
 [![Desktop](https://img.shields.io/badge/desktop-Tauri%202-FFC131)](#technology)
 [![License](https://img.shields.io/badge/license-Apache%202.0-green)](LICENSE)
 
-AIP is a Windows desktop platform for running expressive local agents without turning their identity, memories, or private conversations into a cloud dependency.
+AIP was developed as a Windows desktop platform for running expressive local agents without turning their identity, memories, or private conversations into a cloud dependency.
 
 </div>
 
 > [!IMPORTANT]
-> **v0.1.0 is the stable reviewed baseline.** Post-v0.1 cognitive-core work remains under active development and must not be presented as part of the stable release until it is reviewed and merged.
+> **Development discontinued — December 16, 2026.** AIP is preserved as an open-source project for historical and educational purposes. No further releases, maintenance, or security updates are planned. v0.1.0 remains the last reviewed stable release; later development checkpoints are not stable releases.
+
+## Why development ended
+
+AIP began as an independent attempt to build persistent, customizable personal AI agents with their own identity, memory, and local models. Since the project began, products such as Dots and Muse have emerged in the personal-agent space. Their pace of development and substantially greater resources changed the landscape. Continuing AIP as a competing general-purpose assistant is no longer a priority.
+
+Its local-first approach, user-controlled data, and replaceable models remain meaningful ideas. A future independent alternative could build on this foundation, but no revival is currently planned. The source code, releases, and development history are retained under the original license.
 
 ## The idea at a glance
 
@@ -80,7 +85,7 @@ Each agent can have its own:
 
 ## Project status
 
-The current stable baseline already includes:
+The last stable baseline (v0.1.0) includes:
 
 - [x] two isolated provisional agents;
 - [x] persistent and temporary conversations;
@@ -94,9 +99,9 @@ The current stable baseline already includes:
 - [x] TypeScript, Python, Rust, secret-scan, and CI validation.
 
 > [!NOTE]
-> AIP is functional software under active development, not a finished consumer product. Packaging, visual polish, model management, and platform validation are still evolving.
+> AIP is experimental, discontinued software, not a finished or maintained consumer product.
 
-The long-term context and memory target is defined in [docs/CONTEXT_MEMORY_ARCHITECTURE.md](docs/CONTEXT_MEMORY_ARCHITECTURE.md). It specifies semantic compaction, supersession, temporary-context lifecycles, profile projections, graph-assisted retrieval, and dynamic token-budgeted context compilation. It is a normative roadmap target, not a claim that the stable release already implements that full architecture.
+The long-term context and memory target is defined in [docs/CONTEXT_MEMORY_ARCHITECTURE.md](docs/CONTEXT_MEMORY_ARCHITECTURE.md). It specifies semantic compaction, supersession, temporary-context lifecycles, profile projections, graph-assisted retrieval, and dynamic token-budgeted context compilation. It records a historical architectural target, not a claim that the stable release implements that full architecture.
 
 ## Technology
 
@@ -122,9 +127,9 @@ The stable v0.1.0 release targets **Windows x64 only**; Linux, macOS, iOS, and A
 
 ## Install
 
-[Download the current stable v0.1.0 MSI](https://github.com/bielxdh3/AIP/releases/download/v0.1.0/A.I.P._0.1.0_x64_en-US.msi)
+[Download the last stable v0.1.0 MSI (historical release)](https://github.com/bielxdh3/AIP/releases/download/v0.1.0/A.I.P._0.1.0_x64_en-US.msi)
 
-The active 0.2.4 line is unreleased development. The stable download above remains the reviewed v0.1.0 release asset.
+The 0.2.4 development line was not released. The download above is preserved for reference and is no longer maintained.
 
 ## Quick start
 
@@ -236,14 +241,16 @@ See [SECURITY.md](SECURITY.md) and [docs/SECURITY_AND_PERMISSIONS.md](docs/SECUR
   `AIP_OLLAMA_CONFIG` path enables managed start, while opt-in auto-start discovers a validated
   standard Windows installation, and all provider traffic remains loopback-only;
 - installers are unsigned;
-- the visual design is still being refined;
+- the visual design was not finalized;
 - no production model is downloaded automatically;
 - supervised screen capture, closed declarative extensions, voice, and external-tool checkpoints remain outside the stable v0.1.0 release; their prerequisites, permission gates, and validation limits are detailed in [Known limitations](docs/KNOWN_LIMITATIONS.md);
 - Android and other desktop operating systems are not part of the stable baseline.
 
 The evidence boundary is documented in [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md) and [docs/V0_1_MANUAL_VALIDATION.md](docs/V0_1_MANUAL_VALIDATION.md).
 
-## Roadmap
+## Historical roadmap
+
+The following items were planned before development ended. They are preserved for reference, not as commitments to future releases.
 
 - [ ] Refine the visual identity and pixel-art agent system
 - [ ] Improve local model discovery and lifecycle management
