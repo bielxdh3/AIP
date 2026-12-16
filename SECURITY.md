@@ -2,13 +2,13 @@
 
 ## Project status
 
-AIP is under active development. The stable baseline is local-first and Windows-focused, but security still depends on the exact revision, local model/runtime configuration, operating-system permissions, and any future external-tool or extension capabilities.
+AIP development ended on December 16, 2026. No versions are actively supported, and no security patches are planned. The historical stable baseline is local-first and Windows-focused; security depends on the exact revision, local model/runtime configuration, and operating-system permissions. Use discontinued software at your own risk.
 
 ## Reporting a vulnerability
 
 Do not publish exploit details, real conversations, memories, credentials, local paths, model data, or reproduction artifacts in a public issue or pull request.
 
-Use GitHub's private vulnerability-reporting or Security Advisory flow for this repository when available. Otherwise contact the maintainer privately through the GitHub profile before disclosing technical details.
+If you discover a vulnerability, avoid public disclosure of sensitive details. You may contact the maintainer privately through the GitHub profile, but a response or fix is not guaranteed.
 
 A useful report should include:
 
